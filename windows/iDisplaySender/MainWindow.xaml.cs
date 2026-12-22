@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -351,13 +354,56 @@ namespace iDisplaySender
             OnLog("已刷新投屏目标列表");
         }
 
+        private void VirtualDisplay_Click(object sender, RoutedEventArgs e)
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            string script = null;
+            for (int i = 0; i < 7 && dir != null; i++)
+            {
+                string candidate = Path.Combine(dir, "scripts", "install-virtual-display.bat");
+                if (File.Exists(candidate)) { script = candidate; break; }
+                dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
+            }
+            if (script == null)
+            {
+                OnLog("未找到 scripts\\install-virtual-display.bat；请在项目目录手动运行该脚本");
+                return;
+            }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(script);
+                psi.Verb = "runas"; // 请求管理员权限安装免费签名虚拟显示驱动
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+                OnLog("已启动虚拟扩展屏安装向导；完成后在 Windows 显示设置把新屏拖到主屏右侧，再点「刷新列表」");
+            }
+            catch (Exception ex)
+            {
+                OnLog("启动安装向导失败: " + ex.Message);
+            }
+        }
+
         private void RefreshCaptureTargets()
         {
             CaptureMode mode = _settings.CaptureSource;
             bool needTarget = mode == CaptureMode.Window;
-            CaptureTargetLabel.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
+            bool isExtend = mode == CaptureMode.Extend;
+            VirtualDisplayBtn.Visibility = isExtend ? Visibility.Visible : Visibility.Collapsed;
             CaptureTargetCombo.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             RefreshTargetsBtn.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
+            if (isExtend)
+            {
+                ScreenCapturer.ExtendSourceKind kind;
+                Rectangle region = ScreenCapturer.ExtendRegion(out kind);
+                CaptureTargetLabel.Visibility = Visibility.Visible;
+                CaptureTargetLabel.Text = kind == ScreenCapturer.ExtendSourceKind.RightMonitor
+                    ? "已检测到主屏右侧扩展屏：" + region.Width + "x" + region.Height + "（独立桌面延伸）"
+                    : (kind == ScreenCapturer.ExtendSourceKind.OtherMonitor
+                        ? "检测到副屏位于其他位置：" + region.Width + "x" + region.Height + "，可在显示设置移到主屏右侧"
+                        : "单屏兼容模式：投屏主屏右侧区域 " + region.Width + "x" + region.Height + "（不黑屏）");
+                return;
+            }
+            CaptureTargetLabel.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             if (!needTarget) return;
 
             CaptureTargetCombo.Items.Clear();
@@ -405,13 +451,13 @@ namespace iDisplaySender
                     desc = "整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放比率自适应"; break;
                 case CaptureMode.Extend:
                     name = "扩展";
-                    desc = "主屏右侧区域投屏（Win10 扩展模式）；请在 Windows 显示设置中将副屏置于主屏右侧"; break;
+                    desc = "主屏右侧区域投屏（Win10 扩展模式）；单屏时先投主屏右侧真实区域，点「启用虚拟扩展屏」可获得独立桌面延伸"; break;
                 case CaptureMode.Window:
                     name = string.IsNullOrEmpty(_settings.TargetTitle) ? "窗口" : ("窗口: " + _settings.TargetTitle);
                     desc = "所有已打开的窗口（包括最小化的程序窗口），尺寸随窗口大小自适应"; break;
                 case CaptureMode.SecondScreenOnly:
                     name = "仅第二屏幕投屏";
-                    desc = "电脑屏幕熄屏，接收端显示整个屏幕；触摸控制不影响熄屏，按 Ctrl+Alt+Shift+D 退出"; break;
+                    desc = "电脑屏幕熄屏，接收端显示整个屏幕；触控不唤醒，仅操作电脑键鼠唤醒，Ctrl+Alt+Shift+D 退出"; break;
                 default:
                     name = "仅电脑屏幕";
                     desc = "整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放比率自适应"; break;
@@ -422,7 +468,7 @@ namespace iDisplaySender
                 var src = probe.NativeSize;
                 string sizeInfo = probe.HasValidSource
                     ? (src.Width + " x " + src.Height + " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%"))
-                    : (_settings.CaptureSource == CaptureMode.Extend ? "未检测到主屏右侧扩展屏" : "无可用源");
+                    : "无可用源";
                 CaptureInfo.Text = "投屏源: " + name + " · " + sizeInfo + "（自适应）";
             }
             CaptureDescText.Text = desc;
@@ -510,7 +556,7 @@ namespace iDisplaySender
                         StatusText.Text = "投屏运行中";
                         DisconnectButton.IsEnabled = true;
                         HintText.Text = _settings.CaptureSource == CaptureMode.SecondScreenOnly
-                            ? "电脑屏幕已熄屏，接收端显示整个屏幕；触摸控制不影响熄屏，按 Ctrl+Alt+Shift+D 退出"
+                            ? "电脑屏幕已熄屏，接收端显示整个屏幕；触控不唤醒，操作电脑键鼠唤醒，Ctrl+Alt+Shift+D 退出"
                             : "投屏中，可在 iPhone/iPad 上全屏观看与控制";
                         break;
                     case "listening":
@@ -602,6 +648,7 @@ namespace iDisplaySender
             }
             if (_discovery != null) _discovery.Dispose();
             if (_server != null) _server.Dispose();
+            DisplayBlanker.ShutdownHooks();
             _settings.Save();
         }
     }

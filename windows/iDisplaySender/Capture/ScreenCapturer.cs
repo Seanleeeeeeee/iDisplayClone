@@ -144,7 +144,10 @@ namespace iDisplaySender
             return items;
         }
 
-        /// <summary>仅主屏右侧的扩展屏（Win10 扩展模式：第二屏位于主屏右侧）。</summary>
+        /// <summary>扩展源类型：右侧扩展屏 / 其他位置副屏 / 主屏右侧兼容区域。</summary>
+        internal enum ExtendSourceKind { RightMonitor, OtherMonitor, PrimaryRightArea }
+
+        /// <summary>仅主屏右侧的显示器（物理副屏或虚拟扩展屏）。</summary>
         public static List<Screen> RightSideScreens()
         {
             Screen primary = Screen.PrimaryScreen;
@@ -158,13 +161,35 @@ namespace iDisplaySender
             return list;
         }
 
-        /// <summary>主屏右侧区域的合并矩形（虚拟屏幕坐标系）；无右侧扩展屏时返回 Rectangle.Empty。</summary>
-        public static Rectangle RightSideRegion()
+        /// <summary>按 Win10 扩展投影语义解析扩展区域，永不返回黑屏空区域：
+        /// 1) 主屏右侧已接入物理/虚拟扩展屏 → 投屏该区域（真正的桌面延伸）；
+        /// 2) 有其他位置的副屏 → 投屏该副屏（并提示调整到主屏右侧）；
+        /// 3) 单屏 → 投屏主屏右侧真实区域（兼容模式，不黑屏），安装虚拟扩展屏后可获得独立桌面延伸。</summary>
+        public static Rectangle ExtendRegion(out ExtendSourceKind kind)
         {
-            Rectangle union = Rectangle.Empty;
-            foreach (Screen s in RightSideScreens())
-                union = union == Rectangle.Empty ? s.Bounds : Rectangle.Union(union, s.Bounds);
-            return union;
+            List<Screen> right = RightSideScreens();
+            if (right.Count > 0)
+            {
+                Rectangle union = right[0].Bounds;
+                for (int i = 1; i < right.Count; i++) union = Rectangle.Union(union, right[i].Bounds);
+                kind = ExtendSourceKind.RightMonitor;
+                return union;
+            }
+            Screen primary = Screen.PrimaryScreen;
+            foreach (Screen s in Screen.AllScreens)
+            {
+                if (s.Primary || primary == null) continue;
+                kind = ExtendSourceKind.OtherMonitor;
+                return s.Bounds;
+            }
+            kind = ExtendSourceKind.PrimaryRightArea;
+            if (primary == null) return SystemInformation.VirtualScreen;
+            Rectangle p = primary.Bounds;
+            // 取主屏右侧约一半宽度（偶数），保证是真实桌面内容且比例适合平板
+            int w = Math.Max(64, Math.Min(p.Width / 2, (int)(p.Height * 1.6)));
+            w -= w % 2;
+            int h = p.Height - p.Height % 2;
+            return Rectangle.FromLTRB(p.Right - w, p.Top, p.Right, p.Top + h);
         }
 
         /// <summary>系统显示缩放比率（100% = 1.0，150% = 1.5，200% = 2.0）。</summary>
@@ -251,8 +276,8 @@ namespace iDisplaySender
                 }
                 case CaptureMode.Extend:
                 {
-                    // 扩展 = 主屏右侧区域；无右侧扩展屏时标记无效，绝不回退主屏
-                    _region = RightSideRegion();
+                    ExtendSourceKind kind;
+                    _region = ExtendRegion(out kind);
                     break;
                 }
                 case CaptureMode.Window:

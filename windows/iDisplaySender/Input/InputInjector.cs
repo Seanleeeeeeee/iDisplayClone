@@ -4,19 +4,45 @@ using System.Runtime.InteropServices;
 
 namespace iDisplaySender
 {
-    /// <summary>把 iPad 回传的归一化触摸坐标映射为 Windows 鼠标事件。</summary>
+    /// <summary>
+    /// 把 iPad 回传的归一化触摸坐标映射为 Windows 鼠标事件。
+    /// 全部事件经 SendInput 注入并携带 TouchMagic 标记，便于 DisplayBlanker 的全局钩子
+    /// 区分「接收端触摸」与「电脑本机键鼠硬件」，从而保证触摸不唤醒熄屏中的主屏。
+    /// </summary>
     internal static class InputInjector
     {
-        [DllImport("user32.dll")] private static extern bool SetCursorPos(int X, int Y);
-        [DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, int dx, int dy,
-                                                                         uint dwData, UIntPtr dwExtraInfo);
+        public const ulong TouchMagic = 0x49445350434C4945UL;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public MOUSEINPUT mi;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public UIntPtr dwExtraInfo;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
 
+        private const uint INPUT_MOUSE = 0;
+        private const uint MOUSEEVENTF_MOVE = 0x0001;
         private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
         private const uint MOUSEEVENTF_LEFTUP = 0x0004;
         private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
         private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
         private const uint MOUSEEVENTF_WHEEL = 0x0800;
+        private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+        private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
         private const int SM_XVIRTUALSCREEN = 76;
         private const int SM_YVIRTUALSCREEN = 77;
         private const int SM_CXVIRTUALSCREEN = 78;
@@ -24,7 +50,36 @@ namespace iDisplaySender
 
         private static bool _leftDown;
 
-        /// <summary>x,y 为 0..1 归一化坐标，映射到当前投屏源区域（主屏/扩展屏/窗口）物理像素。</summary>
+        private static void Inject(uint flags, int dx, int dy, uint mouseData = 0)
+        {
+            INPUT input = new INPUT();
+            input.type = INPUT_MOUSE;
+            input.mi = new MOUSEINPUT
+            {
+                dx = dx,
+                dy = dy,
+                mouseData = mouseData,
+                dwFlags = flags,
+                time = 0,
+                dwExtraInfo = new UIntPtr(TouchMagic)
+            };
+            SendInput(1, new INPUT[] { input }, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        private static void MoveTo(int px, int py)
+        {
+            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+            int vh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            int dx = (int)Math.Round((px - vx) * 65535.0 / Math.Max(1, vw - 1));
+            int dy = (int)Math.Round((py - vy) * 65535.0 / Math.Max(1, vh - 1));
+            if (dx < 0) dx = 0; if (dx > 65535) dx = 65535;
+            if (dy < 0) dy = 0; if (dy > 65535) dy = 65535;
+            Inject(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, dx, dy);
+        }
+
+        /// <summary>x,y 为 0..1 归一化坐标，映射到当前投屏源区域（主屏/扩展/窗口）物理像素。</summary>
         public static void Apply(double x, double y, string action, double dx, double dy, Rectangle region)
         {
             if (x < 0) x = 0; if (x > 1) x = 1;
@@ -47,36 +102,36 @@ namespace iDisplaySender
             switch (action)
             {
                 case "down":
-                    SetCursorPos(px, py);
-                    if (!_leftDown) { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero); _leftDown = true; }
+                    MoveTo(px, py);
+                    if (!_leftDown) { Inject(MOUSEEVENTF_LEFTDOWN, 0, 0); _leftDown = true; }
                     break;
                 case "move":
-                    SetCursorPos(px, py);
+                    MoveTo(px, py);
                     break;
                 case "up":
-                    SetCursorPos(px, py);
-                    if (_leftDown) { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero); _leftDown = false; }
+                    MoveTo(px, py);
+                    if (_leftDown) { Inject(MOUSEEVENTF_LEFTUP, 0, 0); _leftDown = false; }
                     break;
                 case "right":
-                    SetCursorPos(px, py);
-                    mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, UIntPtr.Zero);
-                    mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, UIntPtr.Zero);
+                    MoveTo(px, py);
+                    Inject(MOUSEEVENTF_RIGHTDOWN, 0, 0);
+                    Inject(MOUSEEVENTF_RIGHTUP, 0, 0);
                     break;
                 case "scroll":
                     int wheel = dy > 0 ? -120 : 120; // iPad 下滑 => 页面向下滚动
-                    mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (uint)wheel, UIntPtr.Zero);
+                    Inject(MOUSEEVENTF_WHEEL, 0, 0, unchecked((uint)wheel));
                     break;
                 case "click":
-                    SetCursorPos(px, py);
-                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                    MoveTo(px, py);
+                    Inject(MOUSEEVENTF_LEFTDOWN, 0, 0);
+                    Inject(MOUSEEVENTF_LEFTUP, 0, 0);
                     break;
             }
         }
 
         public static void ReleaseAll()
         {
-            if (_leftDown) { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero); _leftDown = false; }
+            if (_leftDown) { Inject(MOUSEEVENTF_LEFTUP, 0, 0); _leftDown = false; }
         }
     }
 }

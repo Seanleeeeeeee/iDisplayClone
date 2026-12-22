@@ -1,5 +1,4 @@
 using System;
-using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -7,192 +6,221 @@ using System.Windows.Forms;
 namespace iDisplaySender
 {
     /// <summary>
-    /// 「仅第二屏幕投屏」的电脑端熄屏实现，保证接收端仍能看到完整桌面：
-    ///  1) 首选 Win10 2004+ 的 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)：
-    ///     覆盖整个虚拟桌面的置顶黑色透明输入层，用户看到的是黑屏（熄屏），
-    ///     但 Windows 屏幕捕获 API 会跳过该层，因此 GDI 仍能采集到实时桌面；
-    ///     触摸回传穿透覆盖层，且不会唤醒显示器，不影响熄屏效果。
-    ///  2) 旧系统回退 WM_SYSCOMMAND/SC_MONITORPOWER 真实关闭显示器电源，
-    ///     并在每次触摸输入后重新下发熄屏指令，避免输入唤醒屏幕。
+    /// 「仅第二屏幕投屏 / 仅投屏」的电脑端真实熄屏控制（对齐 Win10 仅第二屏幕投屏）：
+    ///  - 投屏开始后通过 WM_SYSCOMMAND/SC_MONITORPOWER 关闭电脑显示器电源，接收端继续显示整个屏幕；
+    ///  - 接收端触摸回传全部经 SendInput 注入并带 InputInjector.TouchMagic 标记，低层键鼠钩子识别为
+    ///    注入输入，不视为硬件唤醒；注入后立刻（合并节流）补发熄屏指令，避免屏幕闪烁或唤醒；
+    ///  - 仅当用户操作电脑真实键鼠硬件时才唤醒显示器，并在 30 秒无硬件操作后自动重新熄屏；
+    ///  - 不使用 DWM 排除捕获覆盖层，避免覆盖层与 GDI 采集冲突造成的闪屏。
     /// </summary>
     internal sealed class DisplayBlanker : IDisposable
     {
-        private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
-        private const uint WS_EX_TOPMOST = 0x00000008;
-        private const uint WS_EX_TRANSPARENT = 0x00000020;
-        private const uint WS_EX_TOOLWINDOW = 0x00000080;
-        private const uint WS_POPUP = 0x80000000;
-        private const uint WS_VISIBLE = 0x10000000;
-        private const uint SWP_SHOWWINDOW = 0x0040;
-        private const int BLACK_BRUSH = 5;
         private const int HWND_BROADCAST = -1;
         private const uint WM_SYSCOMMAND = 0x0112;
         private const uint SC_MONITORPOWER = 0xF170;
-        private const string ClassName = "iDisplayBlankOverlay";
+        private const int WH_MOUSE_LL = 14;
+        private const int WH_KEYBOARD_LL = 13;
+        private const uint LLMHF_INJECTED = 0x00000001;
+        private const uint LLMHF_LOWER_IL_INJECTED = 0x00000002;
+        private const uint LLKHF_INJECTED = 0x00000010;
+        private const uint LLKHF_LOWER_IL_INJECTED = 0x00000020;
+        private const uint WM_QUIT = 0x0012;
+        private const int HoldSeconds = 30;
+        private const long TouchOffCoalesceTicks = 120 * 10000L; // 120ms 合并补发，防反复开关闪屏
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct WNDCLASSEX
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int x; public int y; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSLLHOOKSTRUCT
         {
-            public uint cbSize;
-            public uint style;
-            public IntPtr lpfnWndProc;
-            public int cbClsExtra;
-            public int cbWndExtra;
-            public IntPtr hInstance;
-            public IntPtr hIcon;
-            public IntPtr hCursor;
-            public IntPtr hbrBackground;
-            [MarshalAs(UnmanagedType.LPWStr)]
-            public string lpszClassName;
-            public IntPtr hIconSm;
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public UIntPtr dwExtraInfo;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KBDLLHOOKSTRUCT
+        {
+            public uint vkCode;
+            public uint scanCode;
+            public uint flags;
+            public uint time;
+            public UIntPtr dwExtraInfo;
         }
 
-        private delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-        // 静态持有委托，防止被 GC 回收后回调崩溃
-        private static readonly WndProc _wndProc = OnWindowMessage;
-        private static bool _classRegistered;
+        private delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
+        private static readonly LowLevelHookProc _mouseProc = MouseHookCallback;
+        private static readonly LowLevelHookProc _keyProc = KeyboardHookCallback;
+        private static DisplayBlanker _current;
+        private static IntPtr _mouseHook = IntPtr.Zero;
+        private static IntPtr _keyHook = IntPtr.Zero;
+        private static Thread _hookThread;
+        private static uint _hookThreadId;
+        private static readonly object _hookSync = new object();
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern ushort RegisterClassEx(ref WNDCLASSEX lpwcx);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern IntPtr CreateWindowEx(uint dwExStyle, string lpClassName, string lpWindowName,
-            uint dwStyle, int x, int y, int nWidth, int nHeight,
-            IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
-        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
-            int X, int Y, int cx, int cy, uint uFlags);
-        [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
-        [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg,
-            IntPtr wParam, IntPtr lParam);
-        [DllImport("user32.dll")] private static extern int ShowCursor(bool bShow);
+        [DllImport("user32.dll")] private static extern IntPtr SetWindowsHookEx(int idHook,
+            LowLevelHookProc lpfn, IntPtr hMod, uint dwThreadId);
+        [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+        [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hhk,
+            int nCode, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg,
             IntPtr wParam, IntPtr lParam);
-        [DllImport("gdi32.dll")] private static extern IntPtr GetStockObject(int fnObject);
         [DllImport("kernel32.dll", CharSet = CharSet.Auto)] private static extern IntPtr GetModuleHandle(string lpModuleName);
-        [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint esFlags);
-        private const uint ES_CONTINUOUS = 0x80000000;
-        private const uint ES_DISPLAY_REQUIRED = 0x00000002;
-        private const uint ES_SYSTEM_REQUIRED = 0x00000001;
-
-        private static IntPtr OnWindowMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
-        {
-            return DefWindowProc(hWnd, msg, wParam, lParam);
-        }
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint idThread, uint Msg,
+            IntPtr wParam, IntPtr lParam);
 
         private readonly object _sync = new object();
-        private IntPtr _overlay = IntPtr.Zero;
-        private int _cursorHideCount;
-        private bool _powerOff;
         private bool _active;
-        private string _method = "";
+        private bool _powerOff;
+        private DateTime _holdUntil = DateTime.MinValue;
+        private long _lastTouchOffTicks;
+        private Thread _watchThread;
 
         public bool Active { get { lock (_sync) return _active; } }
-        /// <summary>"overlay" = 排除捕获的黑屏覆盖层；"power" = 关闭显示器电源；"" = 未启用。</summary>
-        public string Method { get { lock (_sync) return _method; } }
 
-        /// <summary>启用熄屏，返回实际采用的方式："overlay" 或 "power"。</summary>
-        public string Start()
+        /// <summary>启用真实熄屏，并安装全局硬件输入监听（区分硬件键鼠与接收端触摸）。</summary>
+        public void Start()
         {
             lock (_sync)
             {
-                if (_active) return _method;
-                if (TryCreateOverlay())
-                {
-                    // 覆盖层模式下阻止 Windows 因空闲自动关闭显示器/锁屏，确保接收端画面持续
-                    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
-                    _method = "overlay";
-                    _active = true;
-                    return _method;
-                }
+                if (_active) return;
+                _current = this;
+                _active = true;
+                _lastTouchOffTicks = 0;
+                _holdUntil = DateTime.MinValue;
+                EnsureHooks();
                 SetMonitorPower(false);
                 _powerOff = true;
-                _method = "power";
-                _active = true;
-                return _method;
+                if (_watchThread == null || !_watchThread.IsAlive)
+                {
+                    _watchThread = new Thread(WatchLoop) { IsBackground = true, Name = "DisplayBlankWatch" };
+                    _watchThread.Start();
+                }
             }
         }
 
-        /// <summary>触摸回传后调用：电源熄屏回退模式下防止输入唤醒电脑屏幕。</summary>
-        public void ReapplyAfterInput()
+        /// <summary>接收端触摸回传后调用：不唤醒主屏；仅在硬件唤醒保持期内尊重硬件唤醒。</summary>
+        public void AfterTouchInput()
         {
-            string method;
-            lock (_sync) { method = _method; }
-            if (!_active || method != "power") return;
-            ThreadPool.QueueUserWorkItem(delegate(object state)
+            lock (_sync)
             {
-                Thread.Sleep(80);
+                if (!_active) return;
+                if (!_powerOff && DateTime.UtcNow < _holdUntil) return; // 硬件键鼠刚唤醒，保持亮屏
+                long now = DateTime.UtcNow.Ticks;
+                if (_lastTouchOffTicks > 0 && now - _lastTouchOffTicks < TouchOffCoalesceTicks) return;
+                _lastTouchOffTicks = now;
+                if (!_powerOff) SetMonitorPower(false);
+                _powerOff = true;
+            }
+        }
+
+        /// <summary>用户操作电脑真实键鼠硬件时唤醒，并保持亮屏 30 秒。</summary>
+        private void OnHardwareActivity()
+        {
+            lock (_sync)
+            {
+                if (!_active) return;
+                if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
+                _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
+            }
+        }
+
+        private void WatchLoop()
+        {
+            while (true)
+            {
+                Thread.Sleep(1000);
                 lock (_sync)
                 {
-                    if (_active && _method == "power") SetMonitorPower(false);
+                    if (!_active) return;
+                    if (!_powerOff && DateTime.UtcNow >= _holdUntil)
+                    {
+                        SetMonitorPower(false);
+                        _powerOff = true;
+                    }
                 }
-            });
+            }
         }
 
         public void Stop()
         {
             lock (_sync)
             {
-                if (_overlay != IntPtr.Zero)
-                {
-                    DestroyWindow(_overlay);
-                    _overlay = IntPtr.Zero;
-                }
-                while (_cursorHideCount > 0) { ShowCursor(true); _cursorHideCount--; }
-                if (_method == "overlay") SetThreadExecutionState(ES_CONTINUOUS);
-                if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
+                if (!_active) return;
                 _active = false;
-                _method = "";
+                if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
+                _holdUntil = DateTime.MinValue;
+                if (_current == this) _current = null;
             }
         }
 
         public void Dispose() { Stop(); }
 
-        private bool TryCreateOverlay()
+        private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            try
+            if (nCode >= 0)
             {
-                if (!_classRegistered)
-                {
-                    WNDCLASSEX wc = new WNDCLASSEX();
-                    wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
-                    wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc);
-                    wc.hInstance = GetModuleHandle(null);
-                    wc.hbrBackground = GetStockObject(BLACK_BRUSH);
-                    wc.lpszClassName = ClassName;
-                    _classRegistered = RegisterClassEx(ref wc) != 0;
-                }
-                if (!_classRegistered) return false;
-
-                Rectangle v = SystemInformation.VirtualScreen;
-                IntPtr hwnd = CreateWindowEx(
-                    WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
-                    ClassName, "", WS_POPUP | WS_VISIBLE,
-                    v.X, v.Y, Math.Max(1, v.Width), Math.Max(1, v.Height),
-                    IntPtr.Zero, IntPtr.Zero, GetModuleHandle(null), IntPtr.Zero);
-                if (hwnd == IntPtr.Zero) return false;
-
-                // Win10 2004+：该窗口对屏幕捕获不可见，因此可在黑屏状态下继续采集底层桌面
-                if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
-                {
-                    DestroyWindow(hwnd);
-                    return false;
-                }
-                SetWindowPos(hwnd, new IntPtr(-1) /* HWND_TOPMOST */,
-                             v.X, v.Y, Math.Max(1, v.Width), Math.Max(1, v.Height), SWP_SHOWWINDOW);
-                _overlay = hwnd;
-                _cursorHideCount = 0;
-                for (int i = 0; i < 10; i++)
-                {
-                    if (ShowCursor(false) < 0) break;
-                    _cursorHideCount++;
-                }
-                return true;
+                MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                bool injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0 ||
+                                info.dwExtraInfo.ToUInt64() == InputInjector.TouchMagic;
+                if (!injected && _current != null)
+                    ThreadPool.QueueUserWorkItem(delegate(object s)
+                    {
+                        DisplayBlanker b = _current;
+                        if (b != null) b.OnHardwareActivity();
+                    });
             }
-            catch
+            return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+        }
+
+        private static IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
             {
-                if (_overlay != IntPtr.Zero) { DestroyWindow(_overlay); _overlay = IntPtr.Zero; }
-                return false;
+                KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                bool injected = (info.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+                if (!injected && _current != null)
+                    ThreadPool.QueueUserWorkItem(delegate(object s)
+                    {
+                        DisplayBlanker b = _current;
+                        if (b != null) b.OnHardwareActivity();
+                    });
+            }
+            return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+        }
+
+        /// <summary>全局低层钩子必须在有消息循环的线程上安装；独立后台线程运行 WinForms 消息泵。</summary>
+        private static void EnsureHooks()
+        {
+            lock (_hookSync)
+            {
+                if (_hookThread != null && _hookThread.IsAlive) return;
+                _hookThread = new Thread(delegate()
+                {
+                    _hookThreadId = GetCurrentThreadId();
+                    IntPtr hMod = GetModuleHandle(null);
+                    _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, hMod, 0);
+                    _keyHook = SetWindowsHookEx(WH_KEYBOARD_LL, _keyProc, hMod, 0);
+                    Application.Run();
+                }) { IsBackground = true, Name = "DisplayInputWatch" };
+                try { _hookThread.SetApartmentState(ApartmentState.STA); } catch { }
+                _hookThread.Start();
+                // 等待钩子安装完成（最多 2 秒）
+                for (int i = 0; i < 40 && (_mouseHook == IntPtr.Zero || _keyHook == IntPtr.Zero); i++)
+                    Thread.Sleep(50);
+            }
+        }
+
+        public static void ShutdownHooks()
+        {
+            lock (_hookSync)
+            {
+                if (_mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(_mouseHook); _mouseHook = IntPtr.Zero; }
+                if (_keyHook != IntPtr.Zero) { UnhookWindowsHookEx(_keyHook); _keyHook = IntPtr.Zero; }
+                if (_hookThread != null && _hookThread.IsAlive && _hookThreadId != 0)
+                    PostThreadMessage(_hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
             }
         }
 

@@ -150,6 +150,8 @@ namespace iDisplaySender
             private string _captureKey = "";       // 投屏源设置指纹，用于实时切换
             private readonly DisplayBlanker _blanker = new DisplayBlanker(); // 仅第二屏幕投屏：电脑熄屏
             private int _blackWarnings;            // 熄屏后采集全黑的提示次数（不唤醒屏幕）
+            private Bitmap _lastGoodBitmap;        // 熄屏后显卡断电抓黑时的保底画面，避免接收端闪黑
+            private readonly object _goodBmpLock = new object();
 
             public event Action<string> OnLog;
             public event Action<int, int> OnStats;
@@ -240,13 +242,11 @@ namespace iDisplaySender
                     ack.Adaptive = _settings.AdaptiveQuality;
                     ack.Input = _allowInput;
 
-                    // 「仅第二屏幕投屏」：电脑屏幕熄屏，接收端显示整个屏幕；触摸控制不影响熄屏
+                    // 「仅第二屏幕投屏」：电脑显示器真实熄屏，接收端显示整个屏幕；触摸不唤醒，仅硬件键鼠唤醒
                     if (_settings.CaptureSource == CaptureMode.SecondScreenOnly)
                     {
-                        string method = _blanker.Start();
-                        Log(method == "overlay"
-                            ? "仅第二屏幕投屏：电脑已熄屏（排除捕获黑屏层），接收端显示整个屏幕，触摸不影响熄屏"
-                            : "仅第二屏幕投屏：电脑显示器已断电熄屏，接收端显示整个屏幕，触摸不影响熄屏");
+                        _blanker.Start();
+                        Log("仅第二屏幕投屏：电脑已熄屏，接收端显示整个屏幕；触摸不唤醒，操作电脑键鼠唤醒，30 秒无操作后自动熄屏");
                     }
 
                     // 声音投屏：客户端声明支持 audio 且本机开启了开关才启动
@@ -288,7 +288,7 @@ namespace iDisplaySender
                                         msg.Dx ?? 0, msg.Dy ?? 0,
                                         _capturer != null ? _capturer.Region : Rectangle.Empty);
                     // 熄屏状态下回传控制不能唤醒/破坏熄屏效果
-                    _blanker.ReapplyAfterInput();
+                    _blanker.AfterTouchInput();
                 }
                 else if (msg.Cmd == "set_quality")
                 {
@@ -334,13 +334,19 @@ namespace iDisplaySender
                     " · 源尺寸 " + _capturer.NativeSize.Width + "x" + _capturer.NativeSize.Height +
                     " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%") +
                     " · 输出 " + _width + "x" + _height);
-                if (!_capturer.HasValidSource)
+                if (_settings.CaptureSource == CaptureMode.Extend)
                 {
-                    if (_settings.CaptureSource == CaptureMode.Extend)
-                        Log("未检测到主屏右侧扩展屏，请在 Windows 显示设置中将副屏置于主屏右侧，或切换「仅电脑屏幕」");
-                    else if (_settings.CaptureSource == CaptureMode.Window)
-                        Log("未检测到已打开的窗口，请打开程序后刷新列表");
+                    ScreenCapturer.ExtendSourceKind kind;
+                    ScreenCapturer.ExtendRegion(out kind);
+                    if (kind == ScreenCapturer.ExtendSourceKind.RightMonitor)
+                        Log("扩展模式：已投屏主屏右侧独立扩展屏（桌面延伸）");
+                    else if (kind == ScreenCapturer.ExtendSourceKind.OtherMonitor)
+                        Log("扩展模式：当前副屏不在主屏右侧，可在 Windows 显示设置中调整位置");
+                    else
+                        Log("扩展模式：单屏兼容方式投屏主屏右侧区域；点「启用虚拟扩展屏」可获得真正桌面延伸");
                 }
+                if (!_capturer.HasValidSource && _settings.CaptureSource == CaptureMode.Window)
+                    Log("未检测到已打开的窗口，请打开程序后刷新列表");
                 if (codec == "h264")
                 {
                     try
@@ -392,6 +398,10 @@ namespace iDisplaySender
                             _captureKey = CaptureKey();
                             _allowInput = _settings.AllowInput;
                             _blackWarnings = 0;
+                            lock (_goodBmpLock)
+                            {
+                                if (_lastGoodBitmap != null) { _lastGoodBitmap.Dispose(); _lastGoodBitmap = null; }
+                            }
                             if (oldInput != _allowInput)
                             {
                                 ControlMessage im = new ControlMessage();
@@ -408,8 +418,8 @@ namespace iDisplaySender
                             }
                             if (_settings.CaptureSource == CaptureMode.SecondScreenOnly && !_blanker.Active)
                             {
-                                string method = _blanker.Start();
-                                Log(method == "overlay" ? "切换到仅第二屏幕投屏：电脑已熄屏" : "切换到仅第二屏幕投屏：显示器已断电熄屏");
+                                _blanker.Start();
+                                Log("切换到仅第二屏幕投屏：电脑已熄屏，触摸不唤醒，硬件键鼠唤醒");
                             }
                             else if (_settings.CaptureSource != CaptureMode.SecondScreenOnly && _blanker.Active)
                             {
@@ -427,14 +437,28 @@ namespace iDisplaySender
                     {
                         using (Bitmap bmp = _capturer.Capture(_width, _height))
                         {
-                            // 熄屏状态保持：即使显卡断电导致采集全黑，也绝不自动唤醒屏幕，仅提示一次
-                            if (_blanker.Active && _blackWarnings == 0 && IsMostlyBlack(bmp))
+                            // 熄屏后部分显卡断电导致采集全黑：保持最后有效画面编码发送，绝不唤醒屏幕也不闪黑
+                            bool mostlyBlack = _blanker.Active && IsMostlyBlack(bmp);
+                            if (mostlyBlack && _blackWarnings == 0)
                             {
                                 _blackWarnings = 1;
-                                Log("当前显卡在熄屏后无法采集桌面，请保持电脑不休眠；接收端仍显示桌面，触摸控制不会唤醒屏幕");
+                                Log("当前显卡在熄屏后无法采集桌面，已保持最后画面；接收端仍正常显示，触摸控制不会唤醒屏幕");
+                            }
+                            Bitmap frameBmp = bmp;
+                            if (mostlyBlack)
+                            {
+                                lock (_goodBmpLock) { if (_lastGoodBitmap != null) frameBmp = _lastGoodBitmap; }
+                            }
+                            else if (_blanker.Active)
+                            {
+                                lock (_goodBmpLock)
+                                {
+                                    if (_lastGoodBitmap != null) _lastGoodBitmap.Dispose();
+                                    _lastGoodBitmap = new Bitmap(bmp);
+                                }
                             }
                             byte[] data; bool key;
-                            if (_encoder.Encode(bmp, out data, out key) && data != null)
+                            if (_encoder.Encode(frameBmp, out data, out key) && data != null)
                             {
                                 lock (_frameLock)
                                 {
@@ -631,6 +655,10 @@ namespace iDisplaySender
             {
                 _running = false;
                 _blanker.Stop();
+                lock (_goodBmpLock)
+                {
+                    if (_lastGoodBitmap != null) { _lastGoodBitmap.Dispose(); _lastGoodBitmap = null; }
+                }
                 if (_capturer != null) { try { _capturer.Dispose(); } catch { } _capturer = null; }
                 if (_audio != null) { try { _audio.Dispose(); } catch { } _audio = null; }
                 try { _stream.Close(); } catch { }
