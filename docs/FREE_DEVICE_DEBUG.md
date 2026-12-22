@@ -48,7 +48,36 @@
 2. 点左下角 `+` → `Apple ID` → 登录你的 Apple ID
 3. 登录后会出现一个团队，名字是你的名字 + `(Personal Team)`——这就是免费团队
 
-### 2.3 用 Flutter 版工程安装（推荐，iOS 12+）
+### ⚠️ 先做这一步：改 Bundle Identifier（免费签名必须，否则失败）
+
+生成的工程 Bundle ID 是 `com.idisplayclone.receiver`，这个 ID 很可能已被别人注册过。免费签名时苹果会报 **"Bundle ID is not available / 已被占用"**。必须改成全局唯一的：
+
+- 工程已把 Info.plist 的 `CFBundleIdentifier` 改成 `$(PRODUCT_BUNDLE_IDENTIFIER)`，所以**只需在 Xcode 里改一处**：
+- 选中 Target `iDisplayReceiver` → `Signing & Capabilities` → `Bundle Identifier`，改成唯一的，例如：
+  `com.你的名字拼音.idisplayreceiver` 或 `com.sean2026.idisplayreceiver`
+- 规则：反向域名格式、只用字母数字和点、别和别人重复。改完记下这个值，下面工程配置里要一致。
+
+### 2.3 用原生 OC 工程安装（覆盖 iPadOS 8.4.1 老系统）—— 用 Xcode 11.7 的走这条
+
+> 你装的是 **Xcode 11.7**，目标是覆盖 iOS 8.4.1，所以**走这条**，不要用下面的 Flutter 版。
+
+1. **打开工程**：Xcode → File → Open → 选 `iDisplayClone/ipad/iDisplayReceiver/iDisplayReceiver.xcodeproj`
+   - 工程格式是老版本（objectVersion 46），Xcode 11.7 能直接打开，不会提示升级。
+2. **登录 Apple ID**：菜单 `Xcode` → `Preferences`（11.7 是 Preferences，不是 Settings）→ `Accounts` → 左下 `+` → `Apple ID` → 登录你的免费 Apple ID。
+   - 登录后会出现 `你的名字 (Personal Team)`，这是免费团队。
+3. **选签名团队**：选中 Target `iDisplayReceiver` → `Signing & Capabilities`：
+   - 勾选 `Automatically manage signing`
+   - `Team` 下拉选 `你的名字 (Personal Team)`
+   - `Bundle Identifier` 改成上面那个唯一值
+   - 若报 "failed to create provisioning profile"，多半是 Bundle ID 冲突，换一个更独特的再试。
+4. **连接 iPad**：数据线连 Mac → iPad 弹"信任此电脑"点**信任** → 解锁 iPad。
+5. **选设备运行**：Xcode 顶部设备下拉选你的 iPad（不是模拟器）→ 点 `▶ Run`（Cmd+R）。
+   - Xcode 会自动签名、安装、启动。首次编译约 1-3 分钟。
+6. **iPad 信任开发者**：首次打开提示"不受信任的企业级开发者" → iPad `设置` → `通用` → `描述文件与设备管理`（或"VPN 与设备管理"）→ 点你的 Apple ID → `信任`。
+   - 你的 iPad 是 iOS 8.4.1，**不需要**开发者模式（那是 iOS 16+ 才有的）。
+7. 装好后，iPad 打开 App 应看到设备列表界面 → 点"手动连接"输入 Windows 电脑 IP → 即可投屏。
+
+### 2.3b 用 Flutter 版工程安装（仅 iOS 12+，Xcode 11.7 用户跳过）
 ```bash
 # 在 Mac 上，进入工程目录
 cd iDisplayClone/flutter_receiver
@@ -88,6 +117,21 @@ flutter run -d <你的iPad设备ID>
 - 数据线连回 Mac，重新 `flutter run` 或 Xcode `Cmd+R` 装一次即可
 - App 数据会保留，不用重新开始
 - 开发阶段建议每隔几天重装一次，或干脆保持 Mac 连接
+
+---
+
+## 3.5 装好后如何验证投屏真的通了（Xcode 11.7 + iPad 8.4.1 验收清单）
+
+按顺序做，全打勾说明链路通了：
+
+1. **Windows 端**：双击 `iDisplaySender.exe`，确认窗口显示"正在等待 iPad 连接"，记下电脑的局域网 IP（命令行 `ipconfig` 查 IPv4，形如 `192.168.1.23`）。
+2. **同一网络**：iPad 和 Windows 连**同一个 Wi-Fi**（有线场景用 USB 网络共享或 USB 转以太网，让 iPad 和电脑互通）。
+3. **iPad 打开 App**：看到设备列表；若自动发现到你的电脑，直接点它；发现不到就用**手动连接**输入上面记下的 IP。
+4. **看画面**：iPad 应显示 Windows 桌面，Windows 端状态变"已连接 - 正在投屏"。
+5. **测触摸回传**：在 iPad 上点一下桌面图标，看 Windows 上鼠标是否相应移动/点击。
+6. **测稳定性**：连续投屏 5 分钟不闪退、不黑屏；切换 Wi-Fi 再回来能自动重连。
+
+若第 4 步黑屏：iPad 端走的是 H.264 硬解（iOS 8 老设备可能不支持某些 profile）→ 在 Windows 端把编码切成 **MJPEG**（界面"编码"下拉）再连，通常就能显示。这是老系统最稳的兼容路径。
 
 ---
 

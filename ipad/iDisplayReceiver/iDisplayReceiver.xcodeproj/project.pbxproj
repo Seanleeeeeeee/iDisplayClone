@@ -7,206 +7,206 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		299033C6CEC54EF2BDAE4FDD /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 886EA34D246C4CFD9473DF40 /* main.m */; };
-		4FB24EF12BF4400286C7F29C /* AppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 0DC6A36162B246028872F798 /* AppDelegate.m */; };
-		9C44AD442D1944709245602E /* IDProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = 76726ADB38B947328195451C /* IDProtocol.m */; };
-		EAD12F7D208E40AF8089DE0C /* IDDiscovery.m in Sources */ = {isa = PBXBuildFile; fileRef = 5D1658D84B8B4739AC5AD5A7 /* IDDiscovery.m */; };
-		A26A0318A99D41A7B0FDA6A3 /* IDStreamClient.m in Sources */ = {isa = PBXBuildFile; fileRef = 3938DBECCEAF49319490E93F /* IDStreamClient.m */; };
-		24695C3EAF4345588CD0FBAF /* IDH264Decoder.m in Sources */ = {isa = PBXBuildFile; fileRef = 0495A67FEBA441C1BA551B2F /* IDH264Decoder.m */; };
-		8A7B466BE55B4D2489B92F18 /* IDVideoView.m in Sources */ = {isa = PBXBuildFile; fileRef = 92143C228D094D918B7DB30B /* IDVideoView.m */; };
-		4307B417C7EF476C95BE81C9 /* IDDevicesViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = F2B428D96D7B481BAC60BF6C /* IDDevicesViewController.m */; };
-		C0B5D325EC28496E8B160D06 /* IDViewerViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 63130373EAB74F89A48324C7 /* IDViewerViewController.m */; };
-		AFF691BA12C24150B8B18248 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9301F6660CB04A70AA072077 /* UIKit.framework */; };
-		42359E7AC00D487CBB30B23D /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7C28375BA02446719176F2C9 /* Foundation.framework */; };
-		D8C6CD0EDFCB4303898FAD25 /* VideoToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 085137DDCB844CDF984C6A97 /* VideoToolbox.framework */; };
-		3140BE8250F34C93877D9296 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 84443542452E4F0FB9BBEBD5 /* CoreMedia.framework */; };
-		8F7E46D9AD8B4F68BF2811CB /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F6C9BA4B32434F68B9CFDBFC /* CoreVideo.framework */; };
-		9CE9157C20BD45C385504BC1 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7EF06441BB244CC98A2B1C8F /* QuartzCore.framework */; };
-		4A628F7CA2DD45158D533E19 /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 93DBCB635EC84BB89DDA7E68 /* ImageIO.framework */; };
-		B7FB2A17A58741A1AAF7A1CC /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2739B67B61A64A839281ADF2 /* CoreImage.framework */; };
-		A628522532734931B0EBC8AA /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 989A9C950DFE460CAA2C1448 /* AVFoundation.framework */; };
-		1A5A51E506004C5783F5911C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6E7893F3C3ED457CBE84600A /* Assets.xcassets */; };
+		71582BBCAC744F2898A7FA50 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 9226C2C3D4224183A5BB01A2 /* main.m */; };
+		DBBC57CD0D974ED7B21D2D39 /* AppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 6AAF5C50BE784889B6A179A4 /* AppDelegate.m */; };
+		325ECCF681414914B08F5EED /* IDProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = A852233727B7488193DD41DD /* IDProtocol.m */; };
+		9CB268C0D71349B8965395A8 /* IDDiscovery.m in Sources */ = {isa = PBXBuildFile; fileRef = 25B28E285B56422EB34C87B7 /* IDDiscovery.m */; };
+		E6C7C93427D24CC1B7999995 /* IDStreamClient.m in Sources */ = {isa = PBXBuildFile; fileRef = 65C408E2A4C348A1A1E30FAB /* IDStreamClient.m */; };
+		99C33E2A406B4F0ABE23032D /* IDH264Decoder.m in Sources */ = {isa = PBXBuildFile; fileRef = D287FD0CE14E4F62AFBD0815 /* IDH264Decoder.m */; };
+		27649F55BCDA47849060F98E /* IDVideoView.m in Sources */ = {isa = PBXBuildFile; fileRef = 99E7CF226FE5444F82BD840D /* IDVideoView.m */; };
+		2830991923764DEEBE8C9004 /* IDDevicesViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 0D86FA2BFCAD4F77A5B34647 /* IDDevicesViewController.m */; };
+		82FB77C1CAF446B5BBF45358 /* IDViewerViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 083A52462D2C439C9BDBCCA0 /* IDViewerViewController.m */; };
+		7ED0BB78A1534643A9A9175D /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A9374D8759224BA4A5F89031 /* UIKit.framework */; };
+		D57645E7BBC7441AA4AE57FB /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BCDA574DB0804588A35AB787 /* Foundation.framework */; };
+		B7F5BDC66A39425DBF9D3FC7 /* VideoToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2494D9982D84CCE9DEA6AE9 /* VideoToolbox.framework */; };
+		619214FC8C4441B1823DABC9 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B73B99DAA0DA4B9DADE53BE2 /* CoreMedia.framework */; };
+		0B6EA75B6BC7460393726EBA /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 22E492EB6F7E4718BCDA5787 /* CoreVideo.framework */; };
+		7B760819738C40849B27334E /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DB335B2F6E6E43FA912BAFFE /* QuartzCore.framework */; };
+		AB03A587F53144F09CE868FF /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 69016CE9869549DBAAF349D7 /* ImageIO.framework */; };
+		819ABC703A6E4D1DB60CA4E5 /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A703B95CEC3C497AB34B363C /* CoreImage.framework */; };
+		245AC3A6ACBD40E49CAACA93 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E426CA19D0E3458A801FD60C /* AVFoundation.framework */; };
+		1AD5CDEEB31243688A227D04 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EA5D9269F49F48F58ED27789 /* Assets.xcassets */; };
 	/* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		886EA34D246C4CFD9473DF40 /* main.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
-		0DC6A36162B246028872F798 /* AppDelegate.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = AppDelegate.m; sourceTree = "<group>"; };
-		76726ADB38B947328195451C /* IDProtocol.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDProtocol.m; sourceTree = "<group>"; };
-		5D1658D84B8B4739AC5AD5A7 /* IDDiscovery.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDDiscovery.m; sourceTree = "<group>"; };
-		3938DBECCEAF49319490E93F /* IDStreamClient.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDStreamClient.m; sourceTree = "<group>"; };
-		0495A67FEBA441C1BA551B2F /* IDH264Decoder.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDH264Decoder.m; sourceTree = "<group>"; };
-		92143C228D094D918B7DB30B /* IDVideoView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDVideoView.m; sourceTree = "<group>"; };
-		F2B428D96D7B481BAC60BF6C /* IDDevicesViewController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDDevicesViewController.m; sourceTree = "<group>"; };
-		63130373EAB74F89A48324C7 /* IDViewerViewController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDViewerViewController.m; sourceTree = "<group>"; };
-		EA4778D9715547B3AE45F771 /* AppDelegate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = AppDelegate.h; sourceTree = "<group>"; };
-		F853D4E533DD454DB30A9BDD /* IDProtocol.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDProtocol.h; sourceTree = "<group>"; };
-		E054B659F69341688F61D873 /* IDDiscovery.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDDiscovery.h; sourceTree = "<group>"; };
-		55E4DCFD67C84AFE9E187FE0 /* IDStreamClient.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDStreamClient.h; sourceTree = "<group>"; };
-		E90C731A928F4A4C880C9752 /* IDH264Decoder.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDH264Decoder.h; sourceTree = "<group>"; };
-		1E0EE13C1E4F4C78A402CFEF /* IDVideoView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDVideoView.h; sourceTree = "<group>"; };
-		267FDAD4080D4CAE86768349 /* IDDevicesViewController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDDevicesViewController.h; sourceTree = "<group>"; };
-		D1219D3104CA48DDA9D7A578 /* IDViewerViewController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDViewerViewController.h; sourceTree = "<group>"; };
-		9301F6660CB04A70AA072077 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
-		7C28375BA02446719176F2C9 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
-		085137DDCB844CDF984C6A97 /* VideoToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = VideoToolbox.framework; path = System/Library/Frameworks/VideoToolbox.framework; sourceTree = SDKROOT; };
-		84443542452E4F0FB9BBEBD5 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
-		F6C9BA4B32434F68B9CFDBFC /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
-		7EF06441BB244CC98A2B1C8F /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
-		93DBCB635EC84BB89DDA7E68 /* ImageIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ImageIO.framework; path = System/Library/Frameworks/ImageIO.framework; sourceTree = SDKROOT; };
-		2739B67B61A64A839281ADF2 /* CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreImage.framework; path = System/Library/Frameworks/CoreImage.framework; sourceTree = SDKROOT; };
-		989A9C950DFE460CAA2C1448 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
-		6E7893F3C3ED457CBE84600A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		D6FAD01342D241698DA75EC6 /* iDisplayReceiver.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iDisplayReceiver.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9226C2C3D4224183A5BB01A2 /* main.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		6AAF5C50BE784889B6A179A4 /* AppDelegate.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = AppDelegate.m; sourceTree = "<group>"; };
+		A852233727B7488193DD41DD /* IDProtocol.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDProtocol.m; sourceTree = "<group>"; };
+		25B28E285B56422EB34C87B7 /* IDDiscovery.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDDiscovery.m; sourceTree = "<group>"; };
+		65C408E2A4C348A1A1E30FAB /* IDStreamClient.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDStreamClient.m; sourceTree = "<group>"; };
+		D287FD0CE14E4F62AFBD0815 /* IDH264Decoder.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDH264Decoder.m; sourceTree = "<group>"; };
+		99E7CF226FE5444F82BD840D /* IDVideoView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDVideoView.m; sourceTree = "<group>"; };
+		0D86FA2BFCAD4F77A5B34647 /* IDDevicesViewController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDDevicesViewController.m; sourceTree = "<group>"; };
+		083A52462D2C439C9BDBCCA0 /* IDViewerViewController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = IDViewerViewController.m; sourceTree = "<group>"; };
+		5F4B326B78BD4BF6BECFD03E /* AppDelegate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = AppDelegate.h; sourceTree = "<group>"; };
+		42160B5D52FE4EBAA3BBFA23 /* IDProtocol.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDProtocol.h; sourceTree = "<group>"; };
+		6D5C90D044004E07AFCFC766 /* IDDiscovery.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDDiscovery.h; sourceTree = "<group>"; };
+		004A6C2DC7DA48D197BD9A29 /* IDStreamClient.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDStreamClient.h; sourceTree = "<group>"; };
+		1B06DBBD4C394D768D3F6067 /* IDH264Decoder.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDH264Decoder.h; sourceTree = "<group>"; };
+		3D994A3F76EB400BAFFC2685 /* IDVideoView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDVideoView.h; sourceTree = "<group>"; };
+		35D66D46A8BB4D5A9CC43C66 /* IDDevicesViewController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDDevicesViewController.h; sourceTree = "<group>"; };
+		52899393074F4FA69F23186C /* IDViewerViewController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IDViewerViewController.h; sourceTree = "<group>"; };
+		A9374D8759224BA4A5F89031 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		BCDA574DB0804588A35AB787 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
+		B2494D9982D84CCE9DEA6AE9 /* VideoToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = VideoToolbox.framework; path = System/Library/Frameworks/VideoToolbox.framework; sourceTree = SDKROOT; };
+		B73B99DAA0DA4B9DADE53BE2 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
+		22E492EB6F7E4718BCDA5787 /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
+		DB335B2F6E6E43FA912BAFFE /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		69016CE9869549DBAAF349D7 /* ImageIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ImageIO.framework; path = System/Library/Frameworks/ImageIO.framework; sourceTree = SDKROOT; };
+		A703B95CEC3C497AB34B363C /* CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreImage.framework; path = System/Library/Frameworks/CoreImage.framework; sourceTree = SDKROOT; };
+		E426CA19D0E3458A801FD60C /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		EA5D9269F49F48F58ED27789 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		EC551F969CB749D08BF6101E /* iDisplayReceiver.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iDisplayReceiver.app; sourceTree = BUILT_PRODUCTS_DIR; };
 	/* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		1BB1A3B76BDE41E8A01CBF5B /* Frameworks */ = {
+		546679E9898F49408B9D9B36 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AFF691BA12C24150B8B18248 /* UIKit.framework in Frameworks */,
-				42359E7AC00D487CBB30B23D /* Foundation.framework in Frameworks */,
-				D8C6CD0EDFCB4303898FAD25 /* VideoToolbox.framework in Frameworks */,
-				3140BE8250F34C93877D9296 /* CoreMedia.framework in Frameworks */,
-				8F7E46D9AD8B4F68BF2811CB /* CoreVideo.framework in Frameworks */,
-				9CE9157C20BD45C385504BC1 /* QuartzCore.framework in Frameworks */,
-				4A628F7CA2DD45158D533E19 /* ImageIO.framework in Frameworks */,
-				B7FB2A17A58741A1AAF7A1CC /* CoreImage.framework in Frameworks */,
-				A628522532734931B0EBC8AA /* AVFoundation.framework in Frameworks */,
+				7ED0BB78A1534643A9A9175D /* UIKit.framework in Frameworks */,
+				D57645E7BBC7441AA4AE57FB /* Foundation.framework in Frameworks */,
+				B7F5BDC66A39425DBF9D3FC7 /* VideoToolbox.framework in Frameworks */,
+				619214FC8C4441B1823DABC9 /* CoreMedia.framework in Frameworks */,
+				0B6EA75B6BC7460393726EBA /* CoreVideo.framework in Frameworks */,
+				7B760819738C40849B27334E /* QuartzCore.framework in Frameworks */,
+				AB03A587F53144F09CE868FF /* ImageIO.framework in Frameworks */,
+				819ABC703A6E4D1DB60CA4E5 /* CoreImage.framework in Frameworks */,
+				245AC3A6ACBD40E49CAACA93 /* AVFoundation.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 	/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		02A77FA8AB5841288B98CCE6 = {
+		09C0645D848040D0B651EAED = {
 			isa = PBXGroup;
-			children = (ABD4E8A645F44E28B01A6780 /* iDisplayReceiver */, F06C4762EBD84A3EAA5CCA96 /* Frameworks */, BAED3DC2101543578DC76BB4 /* Products */,);
+			children = (84FD675B03274451ABFCD694 /* iDisplayReceiver */, 9229F9861A124540A39C3F41 /* Frameworks */, D334672046E144EDB52B9544 /* Products */,);
 			sourceTree = "<group>";
 		};
-		ABD4E8A645F44E28B01A6780 /* iDisplayReceiver */ = {
+		84FD675B03274451ABFCD694 /* iDisplayReceiver */ = {
 			isa = PBXGroup;
 			children = (
-				886EA34D246C4CFD9473DF40 /* main.m */,
-				0DC6A36162B246028872F798 /* AppDelegate.m */,
-				76726ADB38B947328195451C /* IDProtocol.m */,
-				5D1658D84B8B4739AC5AD5A7 /* IDDiscovery.m */,
-				3938DBECCEAF49319490E93F /* IDStreamClient.m */,
-				0495A67FEBA441C1BA551B2F /* IDH264Decoder.m */,
-				92143C228D094D918B7DB30B /* IDVideoView.m */,
-				F2B428D96D7B481BAC60BF6C /* IDDevicesViewController.m */,
-				63130373EAB74F89A48324C7 /* IDViewerViewController.m */,
-				EA4778D9715547B3AE45F771 /* AppDelegate.h */,
-				F853D4E533DD454DB30A9BDD /* IDProtocol.h */,
-				E054B659F69341688F61D873 /* IDDiscovery.h */,
-				55E4DCFD67C84AFE9E187FE0 /* IDStreamClient.h */,
-				E90C731A928F4A4C880C9752 /* IDH264Decoder.h */,
-				1E0EE13C1E4F4C78A402CFEF /* IDVideoView.h */,
-				267FDAD4080D4CAE86768349 /* IDDevicesViewController.h */,
-				D1219D3104CA48DDA9D7A578 /* IDViewerViewController.h */,
-				6E7893F3C3ED457CBE84600A /* Assets.xcassets */,
+				9226C2C3D4224183A5BB01A2 /* main.m */,
+				6AAF5C50BE784889B6A179A4 /* AppDelegate.m */,
+				A852233727B7488193DD41DD /* IDProtocol.m */,
+				25B28E285B56422EB34C87B7 /* IDDiscovery.m */,
+				65C408E2A4C348A1A1E30FAB /* IDStreamClient.m */,
+				D287FD0CE14E4F62AFBD0815 /* IDH264Decoder.m */,
+				99E7CF226FE5444F82BD840D /* IDVideoView.m */,
+				0D86FA2BFCAD4F77A5B34647 /* IDDevicesViewController.m */,
+				083A52462D2C439C9BDBCCA0 /* IDViewerViewController.m */,
+				5F4B326B78BD4BF6BECFD03E /* AppDelegate.h */,
+				42160B5D52FE4EBAA3BBFA23 /* IDProtocol.h */,
+				6D5C90D044004E07AFCFC766 /* IDDiscovery.h */,
+				004A6C2DC7DA48D197BD9A29 /* IDStreamClient.h */,
+				1B06DBBD4C394D768D3F6067 /* IDH264Decoder.h */,
+				3D994A3F76EB400BAFFC2685 /* IDVideoView.h */,
+				35D66D46A8BB4D5A9CC43C66 /* IDDevicesViewController.h */,
+				52899393074F4FA69F23186C /* IDViewerViewController.h */,
+				EA5D9269F49F48F58ED27789 /* Assets.xcassets */,
 			);
 			path = iDisplayReceiver;
 			sourceTree = "<group>";
 		};
-		F06C4762EBD84A3EAA5CCA96 /* Frameworks */ = {
+		9229F9861A124540A39C3F41 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				9301F6660CB04A70AA072077 /* UIKit.framework */,
-				7C28375BA02446719176F2C9 /* Foundation.framework */,
-				085137DDCB844CDF984C6A97 /* VideoToolbox.framework */,
-				84443542452E4F0FB9BBEBD5 /* CoreMedia.framework */,
-				F6C9BA4B32434F68B9CFDBFC /* CoreVideo.framework */,
-				7EF06441BB244CC98A2B1C8F /* QuartzCore.framework */,
-				93DBCB635EC84BB89DDA7E68 /* ImageIO.framework */,
-				2739B67B61A64A839281ADF2 /* CoreImage.framework */,
-				989A9C950DFE460CAA2C1448 /* AVFoundation.framework */,
+				A9374D8759224BA4A5F89031 /* UIKit.framework */,
+				BCDA574DB0804588A35AB787 /* Foundation.framework */,
+				B2494D9982D84CCE9DEA6AE9 /* VideoToolbox.framework */,
+				B73B99DAA0DA4B9DADE53BE2 /* CoreMedia.framework */,
+				22E492EB6F7E4718BCDA5787 /* CoreVideo.framework */,
+				DB335B2F6E6E43FA912BAFFE /* QuartzCore.framework */,
+				69016CE9869549DBAAF349D7 /* ImageIO.framework */,
+				A703B95CEC3C497AB34B363C /* CoreImage.framework */,
+				E426CA19D0E3458A801FD60C /* AVFoundation.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
-		BAED3DC2101543578DC76BB4 /* Products */ = {
+		D334672046E144EDB52B9544 /* Products */ = {
 			isa = PBXGroup;
-			children = (D6FAD01342D241698DA75EC6 /* iDisplayReceiver.app */,);
+			children = (EC551F969CB749D08BF6101E /* iDisplayReceiver.app */,);
 			name = Products;
 			sourceTree = "<group>";
 		};
 	/* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		37961ED6408D446A88719B5D /* iDisplayReceiver */ = {
+		B7CDD2EE04F4449D8F4A7EE6 /* iDisplayReceiver */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 65A4923BA49048ADB244C0BA /* Build configuration list for PBXNativeTarget "iDisplayReceiver" */;
+			buildConfigurationList = 02E39DB2D9AA48AC8704D6B1 /* Build configuration list for PBXNativeTarget "iDisplayReceiver" */;
 			buildPhases = (
-				E4C98D1DE99B4DD89A169466 /* Sources */,
-				1BB1A3B76BDE41E8A01CBF5B /* Frameworks */,
-				26B7620A3529436FA4B7CD58 /* Resources */,
+				5DF3F65D62AC4E06A6DC3701 /* Sources */,
+				546679E9898F49408B9D9B36 /* Frameworks */,
+				01FF520AF3B44038A494ECDF /* Resources */,
 			);
 			buildRules = ();
 			dependencies = ();
 			name = iDisplayReceiver;
 			productName = iDisplayReceiver;
-			productReference = D6FAD01342D241698DA75EC6 /* iDisplayReceiver.app */;
+			productReference = EC551F969CB749D08BF6101E /* iDisplayReceiver.app */;
 			productType = "com.apple.product-type.application";
 		};
 	/* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		DC91FC8AEF26400CB0618CF7 /* Project object */ = {
+		1BED3F58BD15466E81EA34CB /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
-				LastUpgradeCheck = 1500;
+				LastUpgradeCheck = 1100;
 				TargetAttributes = {
-					37961ED6408D446A88719B5D = { CreatedOnToolsVersion = 15.0; };
+					B7CDD2EE04F4449D8F4A7EE6 = { CreatedOnToolsVersion = 15.0; };
 				};
 			};
-			buildConfigurationList = 7EA6821D6EEB4853B1889DF1 /* Build configuration list for PBXProject "iDisplayReceiver" */;
+			buildConfigurationList = BEDB781713FE497DA422D7AA /* Build configuration list for PBXProject "iDisplayReceiver" */;
 			compatibilityVersion = "Xcode 8.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (en, Base,);
-			mainGroup = 02A77FA8AB5841288B98CCE6;
-			productRefGroup = BAED3DC2101543578DC76BB4 /* Products */;
+			mainGroup = 09C0645D848040D0B651EAED;
+			productRefGroup = D334672046E144EDB52B9544 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				37961ED6408D446A88719B5D /* iDisplayReceiver */,
+				B7CDD2EE04F4449D8F4A7EE6 /* iDisplayReceiver */,
 			);
 		};
 	/* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		26B7620A3529436FA4B7CD58 /* Resources */ = {
+		01FF520AF3B44038A494ECDF /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				1A5A51E506004C5783F5911C /* Assets.xcassets in Resources */,
+				1AD5CDEEB31243688A227D04 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 	/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		E4C98D1DE99B4DD89A169466 /* Sources */ = {
+		5DF3F65D62AC4E06A6DC3701 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				299033C6CEC54EF2BDAE4FDD /* main.m in Sources */,
-				4FB24EF12BF4400286C7F29C /* AppDelegate.m in Sources */,
-				9C44AD442D1944709245602E /* IDProtocol.m in Sources */,
-				EAD12F7D208E40AF8089DE0C /* IDDiscovery.m in Sources */,
-				A26A0318A99D41A7B0FDA6A3 /* IDStreamClient.m in Sources */,
-				24695C3EAF4345588CD0FBAF /* IDH264Decoder.m in Sources */,
-				8A7B466BE55B4D2489B92F18 /* IDVideoView.m in Sources */,
-				4307B417C7EF476C95BE81C9 /* IDDevicesViewController.m in Sources */,
-				C0B5D325EC28496E8B160D06 /* IDViewerViewController.m in Sources */,
+				71582BBCAC744F2898A7FA50 /* main.m in Sources */,
+				DBBC57CD0D974ED7B21D2D39 /* AppDelegate.m in Sources */,
+				325ECCF681414914B08F5EED /* IDProtocol.m in Sources */,
+				9CB268C0D71349B8965395A8 /* IDDiscovery.m in Sources */,
+				E6C7C93427D24CC1B7999995 /* IDStreamClient.m in Sources */,
+				99C33E2A406B4F0ABE23032D /* IDH264Decoder.m in Sources */,
+				27649F55BCDA47849060F98E /* IDVideoView.m in Sources */,
+				2830991923764DEEBE8C9004 /* IDDevicesViewController.m in Sources */,
+				82FB77C1CAF446B5BBF45358 /* IDViewerViewController.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 	/* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
-		41FE0D7A414647039771544B /* Debug */ = {
+		948F88F6F3D048FEB0219D75 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -234,7 +234,7 @@
 			};
 			name = Debug;
 		};
-		B9AC127462C247209B004CA3 /* Release */ = {
+		339F8F812AF545FEB339C3DA /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -265,25 +265,25 @@
 	/* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		7EA6821D6EEB4853B1889DF1 /* Build configuration list for PBXProject "iDisplayReceiver" */ = {
+		BEDB781713FE497DA422D7AA /* Build configuration list for PBXProject "iDisplayReceiver" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				41FE0D7A414647039771544B /* Debug */,
-				B9AC127462C247209B004CA3 /* Release */,
+				948F88F6F3D048FEB0219D75 /* Debug */,
+				339F8F812AF545FEB339C3DA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		65A4923BA49048ADB244C0BA /* Build configuration list for PBXNativeTarget "iDisplayReceiver" */ = {
+		02E39DB2D9AA48AC8704D6B1 /* Build configuration list for PBXNativeTarget "iDisplayReceiver" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				41FE0D7A414647039771544B /* Debug */,
-				B9AC127462C247209B004CA3 /* Release */,
+				948F88F6F3D048FEB0219D75 /* Debug */,
+				339F8F812AF545FEB339C3DA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 	/* End XCConfigurationList section */
 	};
-	rootObject = DC91FC8AEF26400CB0618CF7 /* Project object */;
+	rootObject = 1BED3F58BD15466E81EA34CB /* Project object */;
 }
