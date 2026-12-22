@@ -78,9 +78,15 @@ TEAM_ID=你的TeamID bash scripts/build-flutter-ipad.sh
 产物 `build/ipa/flutter/iDisplayClone.ipa`。Windows 本机已验证：`flutter analyze` 无问题、`flutter test` 7/7 通过。
 
 ### 4.4 云构建（无 Mac 也可出 IPA）
-用 Codemagic：把仓库连到 Codemagic，选择 `codemagic.yaml`，
-在环境变量里配好 `TEAM_ID`、`P12_CERT`、`CERTIFICATE_PASSWORD`、`PROVISIONING_PROFILE`，
-触发构建后从产物里下载 `.ipa`。这就绕开了「Windows 本机无法编译 iOS」的限制。
+完整步骤见 **[docs/CLOUD_BUILD_GUIDE.md](docs/CLOUD_BUILD_GUIDE.md)**。快速流程：
+1. 建空 Git 仓库（GitHub 推荐）→ 双击 `scripts/push-to-git.bat` 推送
+2. Codemagic 关联仓库 → 配 Apple 签名（证书+Profile，Bundle ID `com.idisplayclone.receiver`）
+3. 选 `flutter-ios` workflow 触发构建 → 下载 `.ipa`
+
+仓库已配好 `codemagic.yaml`（两个 workflow：Flutter 版 / 原生 OC 版）和一键推送脚本。
+
+> **以后所有软件项目都按这套「Windows 开发测试 + 云构建出包」模式**，见
+> **[docs/REUSABLE_PATTERN.md](docs/REUSABLE_PATTERN.md)**。
 
 ---
 
@@ -104,11 +110,17 @@ iDisplayClone/
 ├─ flutter_receiver/             Flutter 接收端源码（iOS/Android 图标已配）
 ├─ scripts/
 │  ├─ build-windows.bat          一键构建 exe（已修复闪退）
+│  ├─ push-to-git.bat            一键推送到 Git 仓库
 │  ├─ build-ipad.sh              原生 ipa 构建（自动签名/图标）
 │  ├─ build-flutter-ipad.sh      Flutter ipa 构建
 │  ├─ gen_xcodeproj.py           Xcode 工程生成器（含 AppIcon 资源）
+│  ├─ gen_icon.py                图标生成脚本
+│  ├─ check_xcodeproj.py         pbxproj 结构自检
 │  └─ exportOptions.plist        导出配置模板
-├─ codemagic.yaml                云构建配置
+├─ docs/
+│  ├─ CLOUD_BUILD_GUIDE.md       从零到出 IPA 完整指南
+│  └─ REUSABLE_PATTERN.md        可复用的 Windows 开发+云构建模式
+├─ codemagic.yaml                云构建配置（双 workflow，已严格校验）
 └─ tests/
    ├─ protocol_selftest.py       协议自检（Python，7/7 通过）
    ├─ widget_test.dart           Flutter 协议+界面测试（7/7 通过）

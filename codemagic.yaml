@@ -1,49 +1,136 @@
-# Codemagic 云构建配置（macOS 构建机）
-# 用途：在 Windows 上开发，把代码推到 Git 仓库后，由 Codemagic 的 macOS runner 产出 .ipa。
-# 使用步骤见 README「云构建出 IPA」一节。
+# ============================================================================
+# Codemagic 云构建配置 —— Windows 开发，云端 macOS runner 产出 .ipa
+# ----------------------------------------------------------------------------
+# 原理：flutter build ipa / xcodebuild 底层依赖 Xcode，只有 macOS 能跑。
+#       把本仓库连到 Codemagic，推代码后由云端 Mac 签名打包。
+#
+# 使用前必读：docs/CLOUD_BUILD_GUIDE.md（含从零到出包的完整步骤）
+# 签名前置：Codemagic 需配置 Apple Developer Program 账号 + 上传证书/profile。
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# 公共脚本片段（YAML 锚点，减少重复）
+# ---------------------------------------------------------------------------
+definitions:
+  scripts:
+    - &flutter_pub_get
+      name: 拉取 Flutter 依赖
+      script: |
+        cd flutter_receiver
+        flutter pub get
+
+    - &flutter_analyze
+      name: 静态分析（Windows 本机已验证通过）
+      script: |
+        cd flutter_receiver
+        flutter analyze
+
+    - &flutter_test
+      name: 单元测试（Windows 本机 7/7 通过）
+      script: |
+        cd flutter_receiver
+        flutter test
+
+    # 使用 Codemagic 的 Code Signing Identities 自动下载证书与 profile
+    # 前提：已在 Codemagic UI 配置 Apple 开发者账号并上传对应 bundle id 的签名材料
+    - &ios_signing_setup
+      name: 应用 iOS 签名配置
+      script: |
+        cd flutter_receiver
+        # use-profiles 会：
+        #   1) 把下载好的 provisioning profile 应用到 Xcode 工程
+        #   2) 自动生成 export options plist 到 $HOME/export_options.plist
+        xcode-project use-profiles --archive-method development
+
 workflows:
-  idisplay-flutter-ios:
-    name: iDisplayClone Flutter iOS
+  # ==========================================================================
+  # Workflow 1：Flutter 版（推荐，iOS 12+，MJPEG 软解，工程最标准）
+  # ==========================================================================
+  flutter-ios:
+    name: iDisplayClone Flutter (iOS 12+)
     max_build_duration: 60
     instance_type: mac_mini_m2
     environment:
       flutter: stable
       xcode: latest
+      cocoapods: default
       vars:
         BUNDLE_ID: com.idisplayclone.receiver
-      signing:
-        # 在 Codemagic 项目设置里上传：
-        #   1) Distribution/Development 证书 (.p12)
-        #   2) 对应 Provisioning Profile (.mobileprovision)
-        # 然后在 Codemagic UI 的 Environment variables 里设置：
-        #   TEAM_ID, CERTIFICATE_PASSWORD, KEYCHAIN_PASSWORD
-        certs:
-          distribution_certificate: $P12_CERT
-          distribution_certificate_password: $CERTIFICATE_PASSWORD
-          provisioning_profile: $PROVISIONING_PROFILE
+      # 方式A（推荐）：在 Codemagic UI 的 Code signing identities 上传证书/profile，
+      #   按 distribution_type + bundle_identifier 自动匹配。
+      # 方式B：若用环境变量手动签名，见 docs/CLOUD_BUILD_GUIDE.md「手动签名」一节，
+      #   把下面 ios_signing 块注释掉，改用 scripts 里的 keychain 流程。
+      ios_signing:
+        distribution_type: development   # 开发包；上架改 app_store，测试分发改 ad_hoc
+        bundle_identifier: com.idisplayclone.receiver
     scripts:
-      - name: 拉取依赖
-        script: cd flutter_receiver && flutter pub get
-      - name: 静态分析
-        script: cd flutter_receiver && flutter analyze
-      - name: 构建 IPA
+      - *flutter_pub_get
+      - *flutter_analyze
+      - *flutter_test
+      - *ios_signing_setup
+      - name: 构建 Flutter IPA
         script: |
           cd flutter_receiver
-          cat > /tmp/exportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>method</key><string>development</string>
-            <key>teamID</key><string>$TEAM_ID</string>
-            <key>uploadSymbols</key><false/>
-            <key>compileBitcode</key><false/>
-          </dict></plist>
-          EOF
+          # --export-options-plist 用 use-profiles 自动生成的文件，无需手写 teamID
           flutter build ipa --release \
             --bundle-id "$BUNDLE_ID" \
-            --export-options-plist /tmp/exportOptions.plist
+            --export-options-plist "$HOME/export_options.plist"
     artifacts:
       - flutter_receiver/build/ios/ipa/*.ipa
+      - flutter_receiver/build/ios/ipa/*.dSYM.zip
+    publishing:
+      email:
+        recipients:
+          - $NOTIFY_EMAIL
+        notify:
+          success: true
+          failure: true
+
+  # ==========================================================================
+  # Workflow 2：原生 OC 版（覆盖 iPadOS 8.4.1，H.264 硬解）
+  # --------------------------------------------------------------------------
+  # 说明：原生工程用手写 pbxproj，未在本机 Mac 编译验证过（本机无 Xcode）。
+  #       若此 workflow 报错，请优先用 Workflow 1（Flutter 版）。
+  # ==========================================================================
+  native-ios:
+    name: iDisplayClone 原生 OC (iPadOS 8.4.1+)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        BUNDLE_ID: com.idisplayclone.receiver
+      ios_signing:
+        distribution_type: development
+        bundle_identifier: com.idisplayclone.receiver
+    scripts:
+      - name: 校验工程文件结构
+        script: |
+          python3 scripts/check_xcodeproj.py ipad/iDisplayReceiver/iDisplayReceiver.xcodeproj/project.pbxproj
+      - name: 应用 iOS 签名配置
+        script: |
+          cd ipad/iDisplayReceiver
+          xcode-project use-profiles --archive-method development
+      - name: 归档并导出原生 IPA
+        script: |
+          PROJ="ipad/iDisplayReceiver/iDisplayReceiver.xcodeproj"
+          ARCHIVE="$HOME/build/iDisplayReceiver.xcarchive"
+          OUT="$HOME/build/ipa"
+          mkdir -p "$OUT"
+          xcodebuild -project "$PROJ" \
+            -scheme iDisplayReceiver \
+            -configuration Release \
+            -archivePath "$ARCHIVE" \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=YES \
+            archive
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE" \
+            -exportPath "$OUT" \
+            -exportOptionsPlist "$HOME/export_options.plist"
+          echo "原生 IPA 输出目录: $OUT"
+    artifacts:
+      - build/ipa/*.ipa
     publishing:
       email:
         recipients:
