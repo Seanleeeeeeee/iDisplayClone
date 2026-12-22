@@ -203,7 +203,7 @@
         BOOL audio = msg[@"audio"] ? [msg[@"audio"] boolValue] : NO;
         if (msg[@"audioRate"]) _audioRate = [msg[@"audioRate"] intValue];
         if (msg[@"audioCh"]) _audioChannels = [msg[@"audioCh"] intValue];
-        _serverMode = msg[@"mode"] ?: @"仅主屏幕";
+        _serverMode = msg[@"mode"] ?: @"仅电脑屏幕";
         _adaptive = msg[@"adaptive"] ? [msg[@"adaptive"] boolValue] : NO;
         _inputEnabled = msg[@"input"] ? [msg[@"input"] boolValue] : YES;
         [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d%@%@", codec, w, h,

@@ -29,7 +29,7 @@
 @property (nonatomic, readonly) BOOL connected;
 @property (nonatomic, readonly) int audioRate;    // 协商后的采样率（默认 16000）
 @property (nonatomic, readonly) int audioChannels; // 协商后的声道数（默认 1）
-@property (nonatomic, readonly) NSString *serverMode; // 服务端投屏模式（仅主屏幕/仅扩展屏/窗口/仅投屏）
+@property (nonatomic, readonly) NSString *serverMode; // 服务端投屏模式（仅电脑屏幕/扩展/窗口/仅第二屏幕投屏）
 @property (nonatomic, readonly) BOOL adaptive;        // 服务端是否启用网络自适应
 @property (nonatomic, readonly) BOOL inputEnabled;    // 服务端是否允许触摸控制电脑
 

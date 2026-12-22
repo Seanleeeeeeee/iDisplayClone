@@ -148,8 +148,8 @@ namespace iDisplaySender
             private volatile int _activeFps;       // 自适应后的实际帧率
             private volatile int _activeBitrate;   // 自适应后的实际码率
             private string _captureKey = "";       // 投屏源设置指纹，用于实时切换
-            private bool _monitorOff;              // 仅投屏模式：主屏是否已熄屏
-            private int _blackFrames;              // 连续全黑帧计数（熄屏降级保护）
+            private readonly DisplayBlanker _blanker = new DisplayBlanker(); // 仅第二屏幕投屏：电脑熄屏
+            private int _blackWarnings;            // 熄屏后采集全黑的提示次数（不唤醒屏幕）
 
             public event Action<string> OnLog;
             public event Action<int, int> OnStats;
@@ -240,11 +240,13 @@ namespace iDisplaySender
                     ack.Adaptive = _settings.AdaptiveQuality;
                     ack.Input = _allowInput;
 
-                    // 「仅投屏」模式：开始投屏后主屏熄屏，仅在接收端显示
-                    if (_settings.CaptureSource == CaptureMode.ViewOnly)
+                    // 「仅第二屏幕投屏」：电脑屏幕熄屏，接收端显示整个屏幕；触摸控制不影响熄屏
+                    if (_settings.CaptureSource == CaptureMode.SecondScreenOnly)
                     {
-                        SetMonitorPower(false);
-                        Log("仅投屏模式：主屏已熄屏，仅在接收端显示");
+                        string method = _blanker.Start();
+                        Log(method == "overlay"
+                            ? "仅第二屏幕投屏：电脑已熄屏（排除捕获黑屏层），接收端显示整个屏幕，触摸不影响熄屏"
+                            : "仅第二屏幕投屏：电脑显示器已断电熄屏，接收端显示整个屏幕，触摸不影响熄屏");
                     }
 
                     // 声音投屏：客户端声明支持 audio 且本机开启了开关才启动
@@ -285,6 +287,8 @@ namespace iDisplaySender
                     InputInjector.Apply(msg.X ?? 0, msg.Y ?? 0, msg.Action ?? "move",
                                         msg.Dx ?? 0, msg.Dy ?? 0,
                                         _capturer != null ? _capturer.Region : Rectangle.Empty);
+                    // 熄屏状态下回传控制不能唤醒/破坏熄屏效果
+                    _blanker.ReapplyAfterInput();
                 }
                 else if (msg.Cmd == "set_quality")
                 {
@@ -315,6 +319,7 @@ namespace iDisplaySender
 
             private void InitEncoder(string codec)
             {
+                if (_capturer != null) _capturer.Dispose();
                 _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
                                                _settings.TargetTitle, _settings.ShowCursor);
                 _captureKey = CaptureKey();
@@ -323,14 +328,19 @@ namespace iDisplaySender
                                                                 _clientScreenW, _clientScreenH);
                 _width = outSize.Width;
                 _height = outSize.Height;
-                // 触摸控制权限完全由「更多设置 - 允许触摸控制电脑」决定（包括熄屏仅投屏模式）
+                // 触摸控制权限完全由「更多设置 - 允许触摸控制电脑」决定（含熄屏「仅第二屏幕投屏」模式）
                 _allowInput = _settings.AllowInput;
                 Log("投屏源: " + CaptureSourceName(_settings.CaptureSource) +
                     " · 源尺寸 " + _capturer.NativeSize.Width + "x" + _capturer.NativeSize.Height +
                     " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%") +
                     " · 输出 " + _width + "x" + _height);
                 if (!_capturer.HasValidSource)
-                    Log("未检测到主屏之外的扩展屏，请连接副屏或切换投屏模式");
+                {
+                    if (_settings.CaptureSource == CaptureMode.Extend)
+                        Log("未检测到主屏右侧扩展屏，请在 Windows 显示设置中将副屏置于主屏右侧，或切换「仅电脑屏幕」");
+                    else if (_settings.CaptureSource == CaptureMode.Window)
+                        Log("未检测到已打开的窗口，请打开程序后刷新列表");
+                }
                 if (codec == "h264")
                 {
                     try
@@ -372,6 +382,7 @@ namespace iDisplaySender
                         {
                             int oldW = _width, oldH = _height;
                             bool oldInput = _allowInput;
+                            if (_capturer != null) _capturer.Dispose();
                             _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
                                                            _settings.TargetTitle, _settings.ShowCursor);
                             Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
@@ -380,6 +391,7 @@ namespace iDisplaySender
                             _height = outSize.Height;
                             _captureKey = CaptureKey();
                             _allowInput = _settings.AllowInput;
+                            _blackWarnings = 0;
                             if (oldInput != _allowInput)
                             {
                                 ControlMessage im = new ControlMessage();
@@ -394,18 +406,17 @@ namespace iDisplaySender
                                 if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
                                 Log("投屏尺寸自适应: " + _width + "x" + _height);
                             }
-                            if (_settings.CaptureSource == CaptureMode.ViewOnly && !_monitorOff)
+                            if (_settings.CaptureSource == CaptureMode.SecondScreenOnly && !_blanker.Active)
                             {
-                                SetMonitorPower(false);
-                                _monitorOff = true;
-                                Log("切换到仅投屏：主屏已熄屏");
+                                string method = _blanker.Start();
+                                Log(method == "overlay" ? "切换到仅第二屏幕投屏：电脑已熄屏" : "切换到仅第二屏幕投屏：显示器已断电熄屏");
                             }
-                            else if (_settings.CaptureSource != CaptureMode.ViewOnly && _monitorOff)
+                            else if (_settings.CaptureSource != CaptureMode.SecondScreenOnly && _blanker.Active)
                             {
-                                SetMonitorPower(true);
-                                _monitorOff = false;
+                                _blanker.Stop();
+                                Log("已退出仅第二屏幕投屏，电脑屏幕恢复显示");
                             }
-                            Log("投屏源已切换: " + CaptureSourceName(_settings.CaptureSource));
+                            Log("投屏模式已切换: " + CaptureSourceName(_settings.CaptureSource));
                         }
                         catch (Exception ex) { Log("切换投屏源失败: " + ex.Message); }
                     }
@@ -416,18 +427,11 @@ namespace iDisplaySender
                     {
                         using (Bitmap bmp = _capturer.Capture(_width, _height))
                         {
-                            // 熄屏采集降级保护：显卡断电后若持续抓到全黑帧则自动唤醒主屏
-                            if (_monitorOff)
+                            // 熄屏状态保持：即使显卡断电导致采集全黑，也绝不自动唤醒屏幕，仅提示一次
+                            if (_blanker.Active && _blackWarnings == 0 && IsMostlyBlack(bmp))
                             {
-                                if (IsMostlyBlack(bmp)) _blackFrames++;
-                                else _blackFrames = 0;
-                                if (_blackFrames >= 8)
-                                {
-                                    SetMonitorPower(true);
-                                    _monitorOff = false;
-                                    _blackFrames = 0;
-                                    Log("当前显卡不支持熄屏采集，已恢复主屏显示（接收端仍正常投屏）");
-                                }
+                                _blackWarnings = 1;
+                                Log("当前显卡在熄屏后无法采集桌面，请保持电脑不休眠；接收端仍显示桌面，触摸控制不会唤醒屏幕");
                             }
                             byte[] data; bool key;
                             if (_encoder.Encode(bmp, out data, out key) && data != null)
@@ -541,22 +545,6 @@ namespace iDisplaySender
                 catch { return false; }
             }
 
-            /// <summary>控制显示器电源：off=true 熄屏，off=false 唤醒。</summary>
-            private static void SetMonitorPower(bool on)
-            {
-                try
-                {
-                    IntPtr broadcast = new IntPtr(-1); // HWND_BROADCAST
-                    IntPtr scMonitorPower = new IntPtr(0xF170); // SC_MONITORPOWER
-                    IntPtr state = on ? new IntPtr(-1) : new IntPtr(2); // -1=开启, 2=关闭
-                    SendMessage(broadcast, 0x0112 /* WM_SYSCOMMAND */, scMonitorPower, state);
-                }
-                catch { }
-            }
-
-            [DllImport("user32.dll")]
-            private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-
             /// <summary>音频采集回调：把 PCM 数据以 TypeAudio 帧推给接收端。</summary>
             private void SendAudioPcm(byte[] pcm)
             {
@@ -631,18 +619,19 @@ namespace iDisplaySender
             {
                 switch (mode)
                 {
-                    case CaptureMode.PrimaryScreen: return "仅主屏幕";
-                    case CaptureMode.ExtendedScreen: return "仅扩展屏";
+                    case CaptureMode.PcOnly: return "仅电脑屏幕";
+                    case CaptureMode.Extend: return "扩展";
                     case CaptureMode.Window: return "窗口";
-                    case CaptureMode.ViewOnly: return "仅投屏";
-                    default: return "仅主屏幕";
+                    case CaptureMode.SecondScreenOnly: return "仅第二屏幕投屏";
+                    default: return "仅电脑屏幕";
                 }
             }
 
             public void Close()
             {
                 _running = false;
-                if (_monitorOff) { SetMonitorPower(true); _monitorOff = false; }
+                _blanker.Stop();
+                if (_capturer != null) { try { _capturer.Dispose(); } catch { } _capturer = null; }
                 if (_audio != null) { try { _audio.Dispose(); } catch { } _audio = null; }
                 try { _stream.Close(); } catch { }
                 try { _client.Close(); } catch { }

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Xml.Serialization;
 
 namespace iDisplaySender
@@ -7,8 +8,8 @@ namespace iDisplaySender
     public enum CodecPreference { Auto, H264, Mjpeg }
     /// <summary>画质档位：自适应(按网络环境) / 流畅720p / 标准900p / 高清1080p / 超清1440p / 原画。</summary>
     public enum QualityPreset { Auto, Smooth, Standard, HD, Ultra, Original }
-    /// <summary>投屏内容来源：仅主屏幕 / 仅扩展屏 / 窗口 / 仅投屏（主屏熄屏，仅接收端显示）。</summary>
-    public enum CaptureMode { PrimaryScreen, ExtendedScreen, Window, ViewOnly }
+    /// <summary>投屏模式（参考 Win10 投影）：仅电脑屏幕 / 扩展 / 窗口 / 仅第二屏幕投屏。</summary>
+    public enum CaptureMode { PcOnly, Extend, Window, SecondScreenOnly }
     /// <summary>连接方式：无线连接（局域网发现+手动IP） / 有线连接（USB数据线）。</summary>
     public enum ConnectionMode { AutoDiscover, WiredDirect }
     /// <summary>界面外观：跟随系统 / 浅色 / 深色。</summary>
@@ -33,7 +34,7 @@ namespace iDisplaySender
         public string LastTargetIp = "";
 
         // ---- 投屏源 / 声音 / 连接 / 外观 ----
-        public CaptureMode CaptureSource = CaptureMode.PrimaryScreen; // 投屏内容
+        public CaptureMode CaptureSource = CaptureMode.PcOnly; // 投屏模式
         public int CaptureIndex = 0;                                 // 扩展屏序号
         public string TargetTitle = "";                              // 选定窗口标题（支持所有已打开窗口）
         public bool EnableAudio = false;                             // 声音投屏开关
@@ -59,10 +60,15 @@ namespace iDisplaySender
             try
             {
                 if (!File.Exists(SettingsPath)) return new AppSettings();
+                // 兼容旧版本保存的投屏模式枚举名
+                string xml = File.ReadAllText(SettingsPath, Encoding.UTF8);
+                xml = xml.Replace("<CaptureSource>PrimaryScreen</CaptureSource>", "<CaptureSource>PcOnly</CaptureSource>")
+                         .Replace("<CaptureSource>ExtendedScreen</CaptureSource>", "<CaptureSource>Extend</CaptureSource>")
+                         .Replace("<CaptureSource>ViewOnly</CaptureSource>", "<CaptureSource>SecondScreenOnly</CaptureSource>");
                 XmlSerializer ser = new XmlSerializer(typeof(AppSettings));
-                using (FileStream fs = new FileStream(SettingsPath, FileMode.Open, FileAccess.Read))
+                using (MemoryStream ms = new MemoryStream(Encoding.UTF8.GetBytes(xml)))
                 {
-                    AppSettings s = ser.Deserialize(fs) as AppSettings;
+                    AppSettings s = ser.Deserialize(ms) as AppSettings;
                     return s ?? new AppSettings();
                 }
             }

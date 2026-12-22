@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -23,6 +25,19 @@ namespace iDisplaySender
         private string _manualIp = "";
         private bool _initialized; // InitializeComponent 期间屏蔽设置事件，避免 _settings 未就绪时空引用
         private bool _waitingForDevice;
+        private const int HotkeyId = 0x5A01;
+        private const uint WM_HOTKEY = 0x0312;
+        private const uint MOD_CONTROL = 0x0002;
+        private const uint MOD_ALT = 0x0001;
+        private const uint MOD_SHIFT = 0x0004;
+        private const uint VK_D = 0x44;
+        private IntPtr _hotkeyHwnd = IntPtr.Zero;
+        private HwndSource _hwndSource;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         public MainWindow()
         {
@@ -339,41 +354,32 @@ namespace iDisplaySender
         private void RefreshCaptureTargets()
         {
             CaptureMode mode = _settings.CaptureSource;
-            bool needTarget = mode == CaptureMode.ExtendedScreen || mode == CaptureMode.Window;
+            bool needTarget = mode == CaptureMode.Window;
             CaptureTargetLabel.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             CaptureTargetCombo.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             RefreshTargetsBtn.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             if (!needTarget) return;
 
             CaptureTargetCombo.Items.Clear();
-            if (mode == CaptureMode.Window)
+            List<ScreenCapturer.WindowItem> wins = ScreenCapturer.ListWindows();
+            foreach (ScreenCapturer.WindowItem w in wins) CaptureTargetCombo.Items.Add(w);
+            int minimized = 0;
+            foreach (ScreenCapturer.WindowItem w in wins) if (w.IsMinimized) minimized++;
+            CaptureTargetLabel.Text = "选择窗口（共 " + wins.Count + " 个已打开窗口，含 " + minimized + " 个最小化）";
+            if (!string.IsNullOrEmpty(_settings.TargetTitle))
             {
-                List<ScreenCapturer.WindowItem> wins = ScreenCapturer.ListWindows();
-                foreach (ScreenCapturer.WindowItem w in wins) CaptureTargetCombo.Items.Add(w.Title);
-                CaptureTargetLabel.Text = "选择窗口（共 " + wins.Count + " 个已打开窗口）";
-                if (!string.IsNullOrEmpty(_settings.TargetTitle))
+                for (int i = 0; i < CaptureTargetCombo.Items.Count; i++)
                 {
-                    for (int i = 0; i < CaptureTargetCombo.Items.Count; i++)
-                        if ((string)CaptureTargetCombo.Items[i] == _settings.TargetTitle)
-                        {
-                            CaptureTargetCombo.SelectedIndex = i;
-                            break;
-                        }
+                    ScreenCapturer.WindowItem item = CaptureTargetCombo.Items[i] as ScreenCapturer.WindowItem;
+                    if (item != null && item.Title == _settings.TargetTitle)
+                    {
+                        CaptureTargetCombo.SelectedIndex = i;
+                        break;
+                    }
                 }
-                if (CaptureTargetCombo.SelectedIndex < 0 && CaptureTargetCombo.Items.Count > 0)
-                    CaptureTargetCombo.SelectedIndex = 0;
             }
-            else
-            {
-                List<string> screens = ScreenCapturer.ListScreens();
-                foreach (string s in screens)
-                    if (s.StartsWith("扩展屏")) CaptureTargetCombo.Items.Add(s);
-                CaptureTargetLabel.Text = CaptureTargetCombo.Items.Count > 0
-                    ? "选择扩展屏（主屏之外的 " + CaptureTargetCombo.Items.Count + " 个副屏）"
-                    : "未检测到扩展屏（请连接副屏后刷新）";
-                if (CaptureTargetCombo.Items.Count > 0)
-                    CaptureTargetCombo.SelectedIndex = Math.Min(_settings.CaptureIndex, CaptureTargetCombo.Items.Count - 1);
-            }
+            if (CaptureTargetCombo.SelectedIndex < 0 && CaptureTargetCombo.Items.Count > 0)
+                CaptureTargetCombo.SelectedIndex = 0;
         }
 
         private void CaptureTargetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -381,11 +387,8 @@ namespace iDisplaySender
             if (!_initialized || _settings == null) return;
             if (_settings.CaptureSource == CaptureMode.Window)
             {
-                _settings.TargetTitle = CaptureTargetCombo.SelectedItem as string ?? "";
-            }
-            else if (CaptureTargetCombo.SelectedIndex >= 0)
-            {
-                _settings.CaptureIndex = CaptureTargetCombo.SelectedIndex;
+                ScreenCapturer.WindowItem item = CaptureTargetCombo.SelectedItem as ScreenCapturer.WindowItem;
+                _settings.TargetTitle = item != null ? item.Title : "";
             }
             _settings.Save();
             UpdateCaptureInfo();
@@ -397,26 +400,31 @@ namespace iDisplaySender
             string name, desc;
             switch (_settings.CaptureSource)
             {
-                case CaptureMode.PrimaryScreen:
-                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕，尺寸随分辨率与缩放比率自适应"; break;
-                case CaptureMode.ExtendedScreen:
-                    name = "仅扩展屏 #" + (_settings.CaptureIndex + 1);
-                    desc = "仅投屏主屏之外的扩展屏（副屏），尺寸随副屏自适应"; break;
+                case CaptureMode.PcOnly:
+                    name = "仅电脑屏幕";
+                    desc = "整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放比率自适应"; break;
+                case CaptureMode.Extend:
+                    name = "扩展";
+                    desc = "主屏右侧区域投屏（Win10 扩展模式）；请在 Windows 显示设置中将副屏置于主屏右侧"; break;
                 case CaptureMode.Window:
                     name = string.IsNullOrEmpty(_settings.TargetTitle) ? "窗口" : ("窗口: " + _settings.TargetTitle);
-                    desc = "仅投屏选定的已打开窗口，尺寸随窗口大小自适应"; break;
-                case CaptureMode.ViewOnly:
-                    name = "仅投屏"; desc = "开始投屏后主屏熄屏，仅在接收端显示；触摸控制由更多设置决定"; break;
+                    desc = "所有已打开的窗口（包括最小化的程序窗口），尺寸随窗口大小自适应"; break;
+                case CaptureMode.SecondScreenOnly:
+                    name = "仅第二屏幕投屏";
+                    desc = "电脑屏幕熄屏，接收端显示整个屏幕；触摸控制不影响熄屏，按 Ctrl+Alt+Shift+D 退出"; break;
                 default:
-                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕，尺寸随分辨率与缩放比率自适应"; break;
+                    name = "仅电脑屏幕";
+                    desc = "整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放比率自适应"; break;
             }
-            ScreenCapturer probe = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
-                                                      _settings.TargetTitle, false);
-            var src = probe.NativeSize;
-            string sizeInfo = probe.HasValidSource
-                ? (src.Width + " x " + src.Height + " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%"))
-                : "无可用源";
-            CaptureInfo.Text = "投屏源: " + name + " · " + sizeInfo + "（自适应）";
+            using (ScreenCapturer probe = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
+                                                             _settings.TargetTitle, false))
+            {
+                var src = probe.NativeSize;
+                string sizeInfo = probe.HasValidSource
+                    ? (src.Width + " x " + src.Height + " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%"))
+                    : (_settings.CaptureSource == CaptureMode.Extend ? "未检测到主屏右侧扩展屏" : "无可用源");
+                CaptureInfo.Text = "投屏源: " + name + " · " + sizeInfo + "（自适应）";
+            }
             CaptureDescText.Text = desc;
             ModeBadgeText.Text = name.Length > 12 ? name.Substring(0, 12) + "…" : name;
         }
@@ -501,8 +509,8 @@ namespace iDisplaySender
                         StatusDot.Fill = Application.Current.Resources["OkBrush"] as Brush;
                         StatusText.Text = "投屏运行中";
                         DisconnectButton.IsEnabled = true;
-                        HintText.Text = _settings.CaptureSource == CaptureMode.ViewOnly
-                            ? "主屏已熄屏，仅在接收端显示投屏；断开后自动恢复主屏"
+                        HintText.Text = _settings.CaptureSource == CaptureMode.SecondScreenOnly
+                            ? "电脑屏幕已熄屏，接收端显示整个屏幕；触摸控制不影响熄屏，按 Ctrl+Alt+Shift+D 退出"
                             : "投屏中，可在 iPhone/iPad 上全屏观看与控制";
                         break;
                     case "listening":
@@ -560,9 +568,38 @@ namespace iDisplaySender
 
         private void Exit_Click(object sender, RoutedEventArgs e) { Close(); }
 
+        private void Window_Loaded(object sender, RoutedEventArgs e)
+        {
+            // 「仅第二屏幕投屏」时电脑端为黑屏覆盖层，用快捷键退出并恢复显示
+            _hotkeyHwnd = new WindowInteropHelper(this).Handle;
+            _hwndSource = HwndSource.FromHwnd(_hotkeyHwnd);
+            if (_hwndSource != null) _hwndSource.AddHook(HotkeyHook);
+            bool ok = RegisterHotKey(_hotkeyHwnd, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_D);
+            if (!ok) OnLog("提示：全局退出快捷键注册失败，可在接收端点击「断开」退出投屏");
+        }
+
+        private IntPtr HotkeyHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_HOTKEY && wParam.ToInt32() == HotkeyId)
+            {
+                handled = true;
+                if (_server != null && _server.IsConnected)
+                {
+                    _server.Disconnect();
+                    OnLog("已通过 Ctrl+Alt+Shift+D 退出投屏，电脑屏幕已恢复");
+                }
+            }
+            return IntPtr.Zero;
+        }
+
         private void Window_Closed(object sender, EventArgs e)
         {
             try { _deviceSweepTimer.Stop(); } catch { }
+            if (_hotkeyHwnd != IntPtr.Zero)
+            {
+                try { UnregisterHotKey(_hotkeyHwnd, HotkeyId); } catch { }
+                if (_hwndSource != null) _hwndSource.RemoveHook(HotkeyHook);
+            }
             if (_discovery != null) _discovery.Dispose();
             if (_server != null) _server.Dispose();
             _settings.Save();

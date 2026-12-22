@@ -82,12 +82,14 @@
 // iPhone/iPad → Windows
 {"cmd":"hello","device":"iPad Pro","os":"8.4.1","screenW":2048,"screenH":1536,"codecs":["h264","mjpeg"],"audio":true,"token":""}
 // Windows → iPhone/iPad
-{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true,"audio":true,"audioRate":16000,"audioCh":1,"mode":"仅主屏幕","adaptive":true,"input":true}
+{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true,"audio":true,"audioRate":16000,"audioCh":1,"mode":"仅电脑屏幕","adaptive":true,"input":true}
 ```
 - `audio`（接收端 hello）：声明是否支持声音接收。
 - `audio`/`audioRate`/`audioCh`（hello_ack）：发送端确认是否推音频及格式；三者齐备且 `audio=true` 时才会收到 type=0x03 帧。
-- `mode`/`adaptive`/`input`（hello_ack）：投屏模式名称、是否启用网络自适应、是否允许触摸控制电脑（由发送端「更多设置」决定，含熄屏「仅投屏」模式），供接收端运行指示栏显示。
-- 输出分辨率按「投屏源实际物理尺寸 + 系统 DPI 缩放比率 + 画质档位」等比自适应（取偶数，不放大超过源尺寸）：仅主屏幕=主屏、仅扩展屏=主屏外副屏、窗口=选定窗口、仅投屏=整个桌面并熄屏。基准 30fps，自适应开启时按网络与编码耗时动态调节帧率与码率。
+- `mode`/`adaptive`/`input`（hello_ack）：投屏模式名称、是否启用网络自适应、是否允许触摸控制电脑（由发送端「更多设置」决定，含熄屏「仅第二屏幕投屏」模式），供接收端运行指示栏显示。
+- 投屏模式参考 Win10 投影：`仅电脑屏幕`=整个屏幕（完整虚拟桌面，含主屏与扩展区域）；`扩展`=主屏右侧区域（需在 Windows 显示设置中把副屏置于主屏右侧）；`窗口`=所有已打开窗口（含最小化的程序窗口，可择一投屏）；`仅第二屏幕投屏`=电脑屏幕熄屏，接收端仍显示整个屏幕。
+- 输出分辨率按「投屏源实际物理尺寸 + 系统 DPI 缩放比率 + 画质档位」等比自适应（取偶数，不放大超过源尺寸）。基准 30fps，自适应开启时按网络与编码耗时动态调节帧率与码率。
+- 「仅第二屏幕投屏」优先使用 Win10 2004+ 的 `WDA_EXCLUDEFROMCAPTURE` 黑色覆盖层（用户看到黑屏、屏幕捕获跳过该层，故桌面仍可实时采集），旧系统回退 `SC_MONITORPOWER` 断电熄屏；接收端触摸回传穿透覆盖层，且断电回退模式下每次输入后重新下发熄屏指令，不唤醒电脑屏幕，不因全黑帧自动恢复显示。电脑端可按 `Ctrl+Alt+Shift+D` 退出并恢复显示。
 
 **触摸权限即时变更（Windows → iPhone/iPad）**
 ```json

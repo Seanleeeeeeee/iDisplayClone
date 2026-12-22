@@ -7,7 +7,7 @@
         Background="{DynamicResource BgBrush}"
         Foreground="{DynamicResource TextBrush}"
         WindowStyle="None" ResizeMode="CanResize"
-        WindowStartupLocation="CenterScreen" Closed="Window_Closed">
+        WindowStartupLocation="CenterScreen" Loaded="Window_Loaded" Closed="Window_Closed">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="34" ResizeBorderThickness="6"
                             GlassFrameThickness="0" CornerRadius="0"
@@ -220,7 +220,7 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                 <Border x:Name="ModeBadge" Background="{DynamicResource ButtonBrush}" CornerRadius="12"
                                         Padding="10,3" Margin="0,0,8,0">
-                                    <TextBlock x:Name="ModeBadgeText" Text="仅主屏幕" FontSize="11"
+                                    <TextBlock x:Name="ModeBadgeText" Text="仅电脑屏幕" FontSize="11"
                                                Foreground="{DynamicResource AccentBrush}"/>
                                 </Border>
                                 <Border x:Name="AdaptiveBadge" Background="{DynamicResource ButtonBrush}" CornerRadius="12" Padding="10,3">
@@ -244,7 +244,7 @@
                                        HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                                        TextWrapping="Wrap"/>
 
-                            <TextBlock x:Name="CaptureInfo" Grid.Row="3" Text="投屏源: 仅主屏幕"
+                            <TextBlock x:Name="CaptureInfo" Grid.Row="3" Text="投屏源: 仅电脑屏幕"
                                        Foreground="{DynamicResource AccentBrush}" FontSize="11"
                                        HorizontalAlignment="Center" Margin="0,8,0,0"/>
                         </Grid>
@@ -269,12 +269,12 @@
                         <TextBlock Text="投屏内容" Style="{StaticResource SectionTitle}"/>
                         <TextBlock Text="投屏模式" Style="{StaticResource FieldLabel}"/>
                         <ComboBox x:Name="CaptureSourceCombo" SelectionChanged="CaptureSourceCombo_SelectionChanged">
-                            <ComboBoxItem Content="仅主屏幕" IsSelected="True"/>
-                            <ComboBoxItem Content="仅扩展屏"/>
+                            <ComboBoxItem Content="仅电脑屏幕" IsSelected="True"/>
+                            <ComboBoxItem Content="扩展"/>
                             <ComboBoxItem Content="窗口"/>
-                            <ComboBoxItem Content="仅投屏（主屏熄屏）"/>
+                            <ComboBoxItem Content="仅第二屏幕投屏"/>
                         </ComboBox>
-                        <TextBlock x:Name="CaptureDescText" Text="完整投屏整个主屏幕，尺寸随分辨率与缩放自适应"
+                        <TextBlock x:Name="CaptureDescText" Text="整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放自适应"
                                    Foreground="{DynamicResource MutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         <TextBlock x:Name="CaptureTargetLabel" Text="具体目标" Style="{StaticResource FieldLabel}" Visibility="Collapsed"/>
                         <ComboBox x:Name="CaptureTargetCombo" Visibility="Collapsed"

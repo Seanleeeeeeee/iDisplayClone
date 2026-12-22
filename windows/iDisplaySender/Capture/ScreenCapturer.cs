@@ -10,10 +10,12 @@ using System.Windows.Forms;
 namespace iDisplaySender
 {
     /// <summary>
-    /// 屏幕/窗口采集：支持主屏、扩展屏、所有已打开窗口、整个虚拟桌面（仅投屏）。
-    /// 兼容 Win7/8/10/11 与多显示器；窗口用 PrintWindow，失败自动回退到屏幕区域抓取。
+    /// 屏幕/窗口采集（参考 Win10 投影）：
+    /// 仅电脑屏幕=整个虚拟桌面；扩展=主屏右侧区域；窗口=所有已打开窗口（含最小化）；
+    /// 仅第二屏幕投屏=电脑熄屏但采集整个虚拟桌面。
+    /// 兼容 Win7/8/10/11 与多显示器。
     /// </summary>
-    internal class ScreenCapturer
+    internal class ScreenCapturer : IDisposable
     {
         private readonly bool _showCursor;
         private readonly CaptureMode _mode;
@@ -21,9 +23,13 @@ namespace iDisplaySender
         private readonly string _targetTitle;
         private Rectangle _region;          // 当前采集区域（虚拟屏幕坐标系）
         private IntPtr _windowHandle = IntPtr.Zero;
+        private bool _targetMinimized;
+        private Bitmap _minimizedCache;
+        private DateTime _lastMinimizedCapture = DateTime.MinValue;
+        private readonly object _cacheLock = new object();
 
         public ScreenCapturer(bool showCursor)
-            : this(CaptureMode.PrimaryScreen, 0, "", showCursor)
+            : this(CaptureMode.PcOnly, 0, "", showCursor)
         {
         }
 
@@ -84,23 +90,29 @@ namespace iDisplaySender
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hWnd);
+        private const int SW_SHOWNOACTIVATE = 4;   // 还原最小化窗口但不抢焦点
+        private const int SW_SHOWMINNOACTIVE = 7;  // 重新最小化但不激活其他窗口
 
-        /// <summary>可选窗口项（句柄 + 标题），供界面下拉使用。</summary>
+        /// <summary>可选窗口项（句柄 + 标题），包含最小化的程序窗口。</summary>
         internal class WindowItem
         {
             public IntPtr Handle;
             public string Title;
-            public override string ToString() { return Title; }
+            public bool IsMinimized;
+            public string DisplayTitle { get { return IsMinimized ? Title + "（已最小化）" : Title; } }
+            public override string ToString() { return DisplayTitle; }
         }
 
-        /// <summary>枚举所有已打开的可见顶层窗口（排除自身程序、隐藏窗、无标题窗）。</summary>
+        /// <summary>枚举所有已打开的顶层窗口（含最小化的程序窗口；排除自身程序、隐藏窗、无标题窗）。</summary>
         public static List<WindowItem> ListWindows()
         {
             List<WindowItem> list = new List<WindowItem>();
             uint selfPid = (uint)Process.GetCurrentProcess().Id;
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
-                if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+                if (!IsWindowVisible(hWnd)) return true;
                 uint pid;
                 GetWindowThreadProcessId(hWnd, out pid);
                 if (pid == selfPid) return true;
@@ -113,13 +125,13 @@ namespace iDisplaySender
                 RECT r;
                 if (!GetWindowRect(hWnd, out r)) return true;
                 if ((r.Right - r.Left) < 40 || (r.Bottom - r.Top) < 40) return true;
-                list.Add(new WindowItem { Handle = hWnd, Title = title });
+                list.Add(new WindowItem { Handle = hWnd, Title = title, IsMinimized = IsIconic(hWnd) });
                 return true;
             }, IntPtr.Zero);
             return list;
         }
 
-        /// <summary>可用显示器描述列表（供界面下拉：仅主屏幕 / 各扩展屏）。</summary>
+        /// <summary>可用显示器描述列表（供界面显示当前显示布局）。</summary>
         public static List<string> ListScreens()
         {
             List<string> items = new List<string>();
@@ -132,12 +144,27 @@ namespace iDisplaySender
             return items;
         }
 
-        /// <summary>仅主屏之外的扩展屏列表（严格排除主屏）。</summary>
-        public static List<Screen> SecondaryScreens()
+        /// <summary>仅主屏右侧的扩展屏（Win10 扩展模式：第二屏位于主屏右侧）。</summary>
+        public static List<Screen> RightSideScreens()
         {
+            Screen primary = Screen.PrimaryScreen;
             List<Screen> list = new List<Screen>();
-            foreach (Screen s in Screen.AllScreens) if (!s.Primary) list.Add(s);
+            if (primary == null) return list;
+            int edge = primary.Bounds.Right;
+            foreach (Screen s in Screen.AllScreens)
+                if (!s.Primary && s.Bounds.Left >= edge - 4 && s.Bounds.Right > edge + 4)
+                    list.Add(s);
+            list.Sort(delegate(Screen a, Screen b) { return a.Bounds.Left.CompareTo(b.Bounds.Left); });
             return list;
+        }
+
+        /// <summary>主屏右侧区域的合并矩形（虚拟屏幕坐标系）；无右侧扩展屏时返回 Rectangle.Empty。</summary>
+        public static Rectangle RightSideRegion()
+        {
+            Rectangle union = Rectangle.Empty;
+            foreach (Screen s in RightSideScreens())
+                union = union == Rectangle.Empty ? s.Bounds : Rectangle.Union(union, s.Bounds);
+            return union;
         }
 
         /// <summary>系统显示缩放比率（100% = 1.0，150% = 1.5，200% = 2.0）。</summary>
@@ -207,27 +234,25 @@ namespace iDisplaySender
         public void RefreshBounds()
         {
             _windowHandle = IntPtr.Zero;
+            _targetMinimized = false;
+            lock (_cacheLock)
+            {
+                if (_minimizedCache != null) { _minimizedCache.Dispose(); _minimizedCache = null; }
+                _lastMinimizedCapture = DateTime.MinValue;
+            }
             switch (_mode)
             {
-                case CaptureMode.PrimaryScreen:
+                case CaptureMode.PcOnly:
+                case CaptureMode.SecondScreenOnly:
                 {
-                    Screen primary = Screen.PrimaryScreen;
-                    _region = primary != null ? primary.Bounds : SystemInformation.VirtualScreen;
+                    // 整个屏幕：完整虚拟桌面（主屏 + 所有扩展区域；单屏时即整块主屏）
+                    _region = SystemInformation.VirtualScreen;
                     break;
                 }
-                case CaptureMode.ExtendedScreen:
+                case CaptureMode.Extend:
                 {
-                    // 仅主屏之外的副屏；无副屏时标记无效，绝不投主屏
-                    List<Screen> secondaries = SecondaryScreens();
-                    if (secondaries.Count > 0)
-                    {
-                        Screen target = secondaries[_index % secondaries.Count];
-                        _region = target.Bounds;
-                    }
-                    else
-                    {
-                        _region = Rectangle.Empty;
-                    }
+                    // 扩展 = 主屏右侧区域；无右侧扩展屏时标记无效，绝不回退主屏
+                    _region = RightSideRegion();
                     break;
                 }
                 case CaptureMode.Window:
@@ -244,15 +269,16 @@ namespace iDisplaySender
                     if (chosen != null)
                     {
                         _windowHandle = chosen.Handle;
+                        _targetMinimized = chosen.IsMinimized;
                         RECT r;
                         if (GetWindowRect(chosen.Handle, out r))
                             _region = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
                         else
-                            _region = SystemInformation.VirtualScreen;
+                            _region = Rectangle.Empty;
                     }
                     else
                     {
-                        _region = SystemInformation.VirtualScreen;
+                        _region = Rectangle.Empty;
                     }
                     break;
                 }
@@ -270,6 +296,26 @@ namespace iDisplaySender
         {
             if (!HasValidSource)
                 return new Bitmap(2, 2, PixelFormat.Format32bppRgb); // 无有效源时返回纯黑占位，避免崩溃
+
+            // 最小化的程序窗口：无激活临时还原 -> PrintWindow -> 复原最小化，并缓存 250ms 避免频繁扰动窗口
+            if (_mode == CaptureMode.Window && _targetMinimized &&
+                _windowHandle != IntPtr.Zero && IsWindow(_windowHandle) && IsIconic(_windowHandle))
+            {
+                lock (_cacheLock)
+                {
+                    if (_minimizedCache != null &&
+                        (DateTime.UtcNow - _lastMinimizedCapture).TotalMilliseconds < 250)
+                        return new Bitmap(_minimizedCache);
+                }
+                Bitmap fresh = CaptureMinimizedWindow();
+                lock (_cacheLock)
+                {
+                    if (_minimizedCache != null) _minimizedCache.Dispose();
+                    _minimizedCache = fresh != null ? new Bitmap(fresh) : null;
+                    _lastMinimizedCapture = DateTime.UtcNow;
+                }
+                return fresh ?? new Bitmap(2, 2, PixelFormat.Format32bppRgb);
+            }
 
             int w = Math.Max(1, _region.Width), h = Math.Max(1, _region.Height);
             Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb);
@@ -294,6 +340,47 @@ namespace iDisplaySender
                 if (_showCursor && _mode != CaptureMode.Window) DrawCursor(g);
             }
             return bmp;
+        }
+
+        /// <summary>抓取最小化窗口内容：临时无激活还原并 PrintWindow，随后立刻无激活最小化。</summary>
+        private Bitmap CaptureMinimizedWindow()
+        {
+            int w = Math.Max(1, _region.Width), h = Math.Max(1, _region.Height);
+            Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+            bool restored = false;
+            try
+            {
+                ShowWindow(_windowHandle, SW_SHOWNOACTIVATE);
+                restored = true;
+                UpdateWindow(_windowHandle);
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    bool ok = false;
+                    IntPtr hdc = g.GetHdc();
+                    try { ok = PrintWindow(_windowHandle, hdc, PW_RENDERFULLCONTENT); }
+                    finally { g.ReleaseHdc(hdc); }
+                    if (!ok) { bmp.Dispose(); return null; }
+                }
+                return bmp;
+            }
+            catch
+            {
+                bmp.Dispose();
+                return null;
+            }
+            finally
+            {
+                if (restored && IsWindow(_windowHandle) && IsIconic(_windowHandle) == false)
+                    ShowWindow(_windowHandle, SW_SHOWMINNOACTIVE);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_cacheLock)
+            {
+                if (_minimizedCache != null) { _minimizedCache.Dispose(); _minimizedCache = null; }
+            }
         }
 
         /// <summary>采集并缩放到指定分辨率（用于匹配设定分辨率）。</summary>
