@@ -117,8 +117,11 @@ iDisplayClone/
 │  ├─ gen_icon.py                图标生成脚本
 │  ├─ check_xcodeproj.py         pbxproj 结构自检
 │  └─ exportOptions.plist        导出配置模板
+├─ preview/
+│  └─ index.html                 零成本网页预览（模拟+真实连接）
 ├─ docs/
 │  ├─ CLOUD_BUILD_GUIDE.md       从零到出 IPA 完整指南
+│  ├─ FREE_DEVICE_DEBUG.md       免费 Apple ID 真机调试指南
 │  └─ REUSABLE_PATTERN.md        可复用的 Windows 开发+云构建模式
 ├─ codemagic.yaml                云构建配置（双 workflow，已严格校验）
 └─ tests/
@@ -126,6 +129,17 @@ iDisplayClone/
    ├─ widget_test.dart           Flutter 协议+界面测试（7/7 通过）
    └─ TEST_PLAN.md               真机测试清单
 ```
+
+---
+
+## 六点五、开发阶段零成本预览（未上架前）
+
+还没准备上架、不想花 688 时，用这两种方式看效果，**都不需要付费账号**：
+
+1. **网页预览（最快，就在 Windows）**：双击 `preview/index.html` 在 Chrome 打开，1:1 复刻接收端界面，默认「模拟演示」显示动态 Windows 桌面（时钟/鼠标/窗口都在动）。切到「真实连接」并运行 `scripts/start-preview.bat`（启动 WS 桥接 + 打开页面），可看本机真实投屏画面。
+2. **免费真机调试（需借一台 Mac）**：用免费 Apple ID + Xcode 把 App 装到自己的 iPad，7 天有效期。详见 [docs/FREE_DEVICE_DEBUG.md](docs/FREE_DEVICE_DEBUG.md)。
+
+> 云构建 Codemagic 出 IPA **必须付费账号**（云端签名需 Distribution 证书）；免费账号只能在本地 Mac 真机调试。测试通过后再考虑注册付费账号上架。
 
 ---
 

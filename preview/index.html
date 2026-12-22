@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>iDisplayClone · 接收端预览</title>
+<style>
+  :root{
+    --bg:#0e0e12; --panel:#1a1a22; --panel2:#23232d; --line:#32323f;
+    --text:#f2f2f5; --sub:#9a9aa8; --accent:#7b5cff; --accent2:#a78bfa;
+    --green:#4ade80; --shadow:0 20px 60px rgba(0,0,0,.55);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    background:radial-gradient(1200px 700px at 20% -10%,#241d40 0%,transparent 55%),
+               radial-gradient(900px 600px at 100% 100%,#152238 0%,transparent 50%),
+               var(--bg);
+    color:var(--text);min-height:100vh;display:flex;flex-direction:column;
+    align-items:center;padding:22px 18px 40px;
+  }
+  .top{width:min(1120px,100%);display:flex;align-items:center;gap:14px;margin-bottom:18px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:11px;font-size:19px;font-weight:700;letter-spacing:.3px}
+  .logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--accent),#5b8cff);
+    display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(123,92,255,.4)}
+  .logo svg{width:20px;height:20px}
+  .badge{font-size:11px;padding:3px 9px;border-radius:20px;background:rgba(123,92,255,.16);
+    color:var(--accent2);border:1px solid rgba(123,92,255,.35);font-weight:600}
+  .spacer{flex:1}
+  .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
+  .seg button{border:0;background:transparent;color:var(--sub);font-size:13px;padding:7px 14px;border-radius:7px;cursor:pointer;font-weight:600;transition:.18s}
+  .seg button.on{background:var(--accent);color:#fff;box-shadow:0 4px 12px rgba(123,92,255,.35)}
+  .ipwrap{display:flex;align-items:center;gap:7px;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:3px 4px 3px 12px}
+  .ipwrap input{background:transparent;border:0;outline:0;color:var(--text);font-size:13px;width:150px}
+  .ipwrap button{border:0;background:var(--accent);color:#fff;font-size:12px;font-weight:600;
+    padding:7px 12px;border-radius:7px;cursor:pointer}
+  .ipwrap button:hover{filter:brightness(1.1)}
+
+  .stage{width:min(1120px,100%);display:grid;grid-template-columns:1fr 300px;gap:20px}
+  @media(max-width:900px){.stage{grid-template-columns:1fr}}
+
+  /* iPad 外框 */
+  .ipad{position:relative;background:#0a0a0c;border:10px solid #26262c;border-radius:34px;
+    box-shadow:var(--shadow),inset 0 0 0 2px #3a3a42;aspect-ratio:4/3;overflow:hidden}
+  .ipad::before{content:"";position:absolute;top:9px;left:50%;transform:translateX(-50%);
+    width:5px;height:5px;border-radius:50%;background:#3a3a44;z-index:20}
+  .screen{position:absolute;inset:0;background:#000;display:flex;flex-direction:column}
+
+  /* 接收端界面 */
+  .appbar{height:52px;display:flex;align-items:center;gap:10px;padding:0 16px;
+    background:linear-gradient(180deg,#20202a,#191921);border-bottom:1px solid #2d2d38;flex:none}
+  .appbar .title{font-size:15px;font-weight:700}
+  .appbar .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green)}
+  .appbar .ico{margin-left:auto;width:30px;height:30px;border-radius:8px;background:#2a2a36;
+    display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--accent2)}
+  .appbar .ico svg{width:17px;height:17px}
+
+  .home{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px 16px}
+  .card h3{font-size:15px;margin-bottom:4px}
+  .card p{font-size:12px;color:var(--sub);line-height:1.6}
+  .iprow{display:flex;gap:8px;margin-top:11px}
+  .iprow input{flex:1;background:#121218;border:1px solid var(--line);border-radius:9px;
+    padding:9px 11px;color:var(--text);font-size:13px;outline:0}
+  .iprow input:focus{border-color:var(--accent)}
+  .btn{border:0;background:var(--accent);color:#fff;font-size:13px;font-weight:700;
+    padding:0 16px;border-radius:9px;cursor:pointer;white-space:nowrap}
+  .btn:hover{filter:brightness(1.12)}
+  .btn.ghost{background:#2a2a36;color:var(--accent2)}
+  .sect{font-size:12px;color:var(--sub);font-weight:700;letter-spacing:1px;margin:6px 2px -4px}
+  .dev{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);
+    border-radius:13px;padding:13px 15px;cursor:pointer;transition:.18s}
+  .dev:hover{border-color:var(--accent);transform:translateY(-1px)}
+  .dev .av{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#3a3a52,#26263a);
+    display:flex;align-items:center;justify-content:center;color:var(--accent2)}
+  .dev .av svg{width:20px;height:20px}
+  .dev .info{flex:1;min-width:0}
+  .dev .info b{font-size:14px;display:block}
+  .dev .info span{font-size:12px;color:var(--sub)}
+  .dev .chev{color:var(--sub)}
+  .scanning{display:flex;align-items:center;gap:9px;color:var(--sub);font-size:12px;padding:6px 2px}
+  .spin{width:13px;height:13px;border:2px solid #444;border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+
+  /* 投屏查看器 */
+  .viewer{flex:1;position:relative;background:#000;overflow:hidden;display:none}
+  .viewer canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;cursor:crosshair}
+  .vstatus{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;
+    padding:10px 14px;background:linear-gradient(180deg,rgba(0,0,0,.78),rgba(0,0,0,0));z-index:5}
+  .vstatus .back{width:30px;height:30px;border-radius:8px;background:rgba(255,255,255,.1);
+    border:0;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .vstatus .back svg{width:18px;height:18px}
+  .vstatus .txt{flex:1;font-size:13px;color:#fff;text-shadow:0 1px 3px #000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vstatus .wifi{color:var(--green);font-size:15px}
+  .vstatus .rec{color:#ff6b6b;font-size:11px;font-weight:700;display:flex;align-items:center;gap:5px}
+  .rec i{width:7px;height:7px;border-radius:50%;background:#ff6b6b;animation:blink 1.2s infinite}
+  @keyframes blink{50%{opacity:.25}}
+  .hint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:5;
+    background:rgba(0,0,0,.6);color:#ccc;font-size:11px;padding:6px 13px;border-radius:20px;white-space:nowrap}
+
+  /* 右侧说明 */
+  .side{display:flex;flex-direction:column;gap:14px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .panel h4{font-size:13px;margin-bottom:12px;color:var(--accent2);display:flex;align-items:center;gap:7px}
+  .kv{display:flex;justify-content:space-between;font-size:12px;padding:7px 0;border-bottom:1px solid #2a2a34}
+  .kv:last-child{border:0}
+  .kv span{color:var(--sub)} .kv b{font-weight:600}
+  .kv b.ok{color:var(--green)} .kv b.warn{color:#fbbf24}
+  .stat{font-size:12px;color:var(--sub);line-height:1.75}
+  .stat code{background:#121218;color:var(--accent2);padding:2px 6px;border-radius:5px;font-size:11px}
+  .tip{background:rgba(123,92,255,.09);border:1px solid rgba(123,92,255,.25);border-radius:10px;
+    padding:11px 13px;font-size:12px;color:#c9c2f5;line-height:1.65}
+  .step{display:flex;gap:9px;font-size:12px;color:var(--sub);line-height:1.55;margin-top:8px}
+  .step i{flex:none;width:18px;height:18px;border-radius:50%;background:var(--accent);color:#fff;
+    font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;font-style:normal}
+  .foot{width:min(1120px,100%);text-align:center;color:#666;font-size:11px;margin-top:20px;line-height:1.8}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
+    iDisplayClone <span class="badge">接收端预览</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="seg" id="modeSeg">
+    <button class="on" data-mode="demo">模拟演示</button>
+    <button data-mode="live">真实连接</button>
+  </div>
+  <div class="ipwrap" id="ipWrap" style="display:none">
+    <input id="ipInput" value="ws://localhost:8765" placeholder="ws://IP:8765">
+    <button id="btnConn">连接</button>
+  </div>
+</div>
+
+<div class="stage">
+  <!-- iPad -->
+  <div class="ipad">
+    <div class="screen">
+      <!-- 首页 -->
+      <div id="home">
+        <div class="appbar">
+          <span class="title">iDisplayClone</span>
+          <span class="dot"></span>
+          <span class="ico" id="scanBtn" title="扫描设备"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></span>
+        </div>
+        <div class="home">
+          <div class="card">
+            <h3>手动连接</h3>
+            <p>广播隔离/有线场景，直接输入 Windows 电脑 IP：</p>
+            <div class="iprow">
+              <input id="pcIp" placeholder="例如 192.168.1.20">
+              <button class="btn" id="manualBtn">连接</button>
+            </div>
+          </div>
+          <div class="sect">发现的电脑</div>
+          <div id="devList"></div>
+          <div class="scanning"><span class="spin"></span><span id="scanTxt">正在扫描局域网设备…</span></div>
+        </div>
+      </div>
+
+      <!-- 投屏查看器 -->
+      <div class="viewer" id="viewer">
+        <canvas id="screenCanvas"></canvas>
+        <div class="vstatus">
+          <button class="back" id="backBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg></button>
+          <span class="txt" id="vTitle">DESKTOP-PC · 演示中 · 30 fps</span>
+          <span class="rec"><i></i>REC</span>
+          <span class="wifi">📶</span>
+        </div>
+        <div class="hint" id="hint">点击=左键 · 长按=右键 · 拖动=移动</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右侧说明 -->
+  <div class="side">
+    <div class="panel">
+      <h4>◈ 当前状态</h4>
+      <div class="kv"><span>运行模式</span><b id="kMode">模拟演示</b></div>
+      <div class="kv"><span>画面来源</span><b id="kSrc">内置模拟桌面</b></div>
+      <div class="kv"><span>连接状态</span><b id="kConn" class="warn">演示中</b></div>
+      <div class="kv"><span>编码方式</span><b>MJPEG</b></div>
+      <div class="kv"><span>刷新帧率</span><b id="kFps">30 fps</b></div>
+      <div class="kv"><span>Apple 账号</span><b class="ok">不需要</b></div>
+    </div>
+    <div class="panel">
+      <h4>◈ 两种模式说明</h4>
+      <div class="stat">
+        <b style="color:#fff">模拟演示</b>：内置动态 Windows 桌面（时钟/鼠标/窗口都在动），直接预览接收端界面与全屏投屏效果，<b style="color:var(--green)">零配置、无需任何账号</b>。<br><br>
+        <b style="color:#fff">真实连接</b>：启动本地桥接后，接收真实投屏画面。浏览器无法直连 TCP，需经 <code>ws_bridge.py</code> 转发。
+      </div>
+    </div>
+    <div class="panel">
+      <h4>◈ 真实连接步骤</h4>
+      <div class="step"><i>1</i><span>Windows 端运行 <code style="color:var(--accent2)">iDisplaySender.exe</code>，它监听 TCP 8900</span></div>
+      <div class="step"><i>2</i><span>双击 <code style="color:var(--accent2)">scripts/start-preview.bat</code> 启动桥接（会用默认浏览器打开本页）</span></div>
+      <div class="step"><i>3</i><span>切到「真实连接」，点连接，即可看到本机真实桌面投屏</span></div>
+      <div class="tip" style="margin-top:12px">真实模式显示的是你 Windows 电脑的当前屏幕；模拟模式用于无发送端时看界面效果。</div>
+    </div>
+  </div>
+</div>
+
+<div class="foot">
+  iDisplayClone 接收端高保真预览 · 界面 1:1 复刻 Flutter 版 · 供开发阶段效果预览与交互调试<br>
+  上架 App Store 需 Apple Developer Program（¥688/年）；开发阶段用本预览页或免费 Apple ID 真机调试，均无需付费。
+</div>
+
+<script>
+(function(){
+  const $=id=>document.getElementById(id);
+  const home=$('home'), viewer=$('viewer'), canvas=$('screenCanvas'), ctx=canvas.getContext('2d');
+  let mode='demo', ws=null, demoRunning=false, raf=0, fps=30, frameCount=0, lastFpsT=Date.now();
+  let mouse={x:640,y:360}, mouseTarget={x:640,y:360};
+  const hosts=[
+    {name:'DESKTOP-PC',ip:'192.168.1.20',os:'Windows 11'},
+    {name:'STUDIO-01',ip:'192.168.1.35',os:'Windows 10'},
+  ];
+
+  // ---------- 设备列表 ----------
+  function renderHosts(){
+    const list=$('devList');
+    list.innerHTML=hosts.map(h=>`
+      <div class="dev" onclick="window.__connect('${h.ip}','${h.name}')">
+        <div class="av"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
+        <div class="info"><b>${h.name}</b><span>${h.ip} · ${h.os}</span></div>
+        <span class="chev">›</span>
+      </div>`).join('');
+  }
+  window.__connect=(ip,name)=>openViewer(name||ip);
+  renderHosts();
+  setTimeout(()=>{ $('scanTxt').textContent=`发现 ${hosts.length} 台设备 · 点击连接投屏`; document.querySelector('.spin').style.display='none'; },1600);
+
+  $('manualBtn').onclick=()=>{ const ip=$('pcIp').value.trim(); if(ip) openViewer(ip); };
+  $('scanBtn').onclick=()=>{ $('scanTxt').textContent='正在扫描…'; setTimeout(()=>{$('scanTxt').textContent=`发现 ${hosts.length} 台设备`;},1000); };
+
+  // ---------- 模式切换 ----------
+  $('modeSeg').addEventListener('click',e=>{
+    const b=e.target.closest('button'); if(!b) return;
+    document.querySelectorAll('#modeSeg button').forEach(x=>x.classList.remove('on'));
+    b.classList.add('on'); mode=b.dataset.mode;
+    const live=mode==='live';
+    $('ipWrap').style.display=live?'flex':'none';
+    $('kMode').textContent=live?'真实连接':'模拟演示';
+    $('kSrc').textContent=live?'Windows 发送端 (经桥接)':'内置模拟桌面';
+    if(!live){ if(ws){ws.close();ws=null;} $('kConn').textContent='演示中';$('kConn').className='warn';
+      if(viewer.style.display!=='none') startDemo(); }
+    else { stopDemo(); $('kConn').textContent='未连接';$('kConn').className='warn'; }
+  });
+  $('btnConn').onclick=connectWS;
+
+  function connectWS(){
+    const url=$('ipInput').value.trim();
+    if(ws){ws.close();ws=null;}
+    try{
+      ws=new WebSocket(url); ws.binaryType='arraybuffer';
+      $('kConn').textContent='连接中…';$('kConn').className='warn';
+      ws.onopen=()=>{ $('kConn').textContent='已连接';$('kConn').className='ok';
+        $('vTitle').textContent='真实投屏 · 已连接 · '+fps+' fps';
+        ws.send(JSON.stringify({type:'hello',codec:'mjpeg'})); };
+      ws.onmessage=ev=>{
+        if(typeof ev.data==='string'){
+          try{const m=JSON.parse(ev.data); if(m.fps) setFps(m.fps);}catch(_){}
+          return;
+        }
+        const blob=new Blob([ev.data],{type:'image/jpeg'});
+        const url=URL.createObjectURL(blob);
+        const img=new Image();
+        img.onload=()=>{ ctx.drawImage(img,0,0,canvas.width,canvas.height); URL.revokeObjectURL(url); countFrame(); };
+        img.src=url;
+      };
+      ws.onclose=()=>{ $('kConn').textContent='已断开';$('kConn').className='warn';
+        if(mode==='live'){ ws=null; setTimeout(()=>{ if(mode==='live') connectWS(); },2000); } };
+      ws.onerror=()=>{ $('kConn').textContent='连接失败';$('kConn').className='warn'; };
+    }catch(e){ $('kConn').textContent='地址错误';$('kConn').className='warn'; }
+  }
+
+  // ---------- 打开/返回 ----------
+  function openViewer(name){
+    home.style.display='none'; viewer.style.display='block';
+    $('vTitle').textContent=name+' · '+(mode==='demo'?'演示中':'连接中')+' · '+fps+' fps';
+    fitCanvas();
+    if(mode==='demo') startDemo();
+    else if(!ws) connectWS();
+  }
+  $('backBtn').onclick=()=>{
+    viewer.style.display='none'; home.style.display='flex';
+    stopDemo(); if(ws){ws.close();ws=null;}
+  };
+  function fitCanvas(){
+    const r=viewer.getBoundingClientRect();
+    canvas.width=Math.max(640,Math.floor(r.width)); canvas.height=Math.max(480,Math.floor(r.height));
+  }
+  window.addEventListener('resize',fitCanvas);
+
+  function setFps(f){fps=f;$('kFps').textContent=f+' fps';
+    $('vTitle').textContent=(mode==='demo'?'DESKTOP-PC · 演示中':'真实投屏 · 已连接')+' · '+f+' fps';}
+  function countFrame(){ frameCount++; const now=Date.now();
+    if(now-lastFpsT>=1000){ setFps(frameCount); frameCount=0; lastFpsT=now; } }
+
+  // ---------- 模拟动态桌面 ----------
+  function startDemo(){ if(demoRunning)return; demoRunning=true; drawDemo(); }
+  function stopDemo(){ demoRunning=false; cancelAnimationFrame(raf); }
+  function drawDemo(){
+    if(!demoRunning)return;
+    const w=canvas.width,h=canvas.height;
+    // 壁纸渐变
+    const g=ctx.createLinearGradient(0,0,w,h);
+    g.addColorStop(0,'#1b2a6b'); g.addColorStop(.45,'#3b2e8f'); g.addColorStop(1,'#0f1a3c');
+    ctx.fillStyle=g; ctx.fillRect(0,0,w,h);
+    // 光晕
+    const gg=ctx.createRadialGradient(w*.7,h*.3,10,w*.7,h*.3,w*.5);
+    gg.addColorStop(0,'rgba(123,92,255,.45)'); gg.addColorStop(1,'rgba(123,92,255,0)');
+    ctx.fillStyle=gg; ctx.fillRect(0,0,w,h);
+
+    const sc=Math.min(w/1280,h/720);
+    ctx.save(); ctx.translate((w-1280*sc)/2,(h-720*sc)/2); ctx.scale(sc,sc);
+
+    // 桌面图标
+    drawDeskIcon(40,40,'#4a90e2','此电脑'); drawDeskIcon(40,130,'#7b5cff','回收站');
+    // 窗口：文件管理器
+    drawWindow(300,90,560,360,'文件资源管理器','#f5f6fa',ctx2=>{
+      ctx2.fillStyle='#e8eaf0';ctx2.fillRect(0,0,560,34);
+      ctx2.fillStyle='#c7cad4';['名称','修改日期','类型'].forEach((t,i)=>{ctx2.font='12px Segoe UI';ctx2.fillText(t,20+i*150,56)});
+      ctx2.fillStyle='#dfe2ea';ctx2.fillRect(10,68,540,1);
+      const items=[['📁 项目文档','今天 09:12'],['📁 设计稿','昨天 16:40'],['📄 会议纪要.md','12/20 11:03'],['📊 数据报表.xlsx','12/19 15:22'],['🖼️ 素材','12/18 10:11']];
+      items.forEach((it,i)=>{ctx2.fillStyle=i%2?'#fafbfc':'#fff';ctx2.fillRect(10,76+i*44,540,42);
+        ctx2.fillStyle='#2b2b33';ctx2.font='13px Segoe UI';ctx2.fillText(it[0],22,102+i*44);
+        ctx2.fillStyle='#8a8a95';ctx2.font='11px Segoe UI';ctx2.fillText(it[1],400,102+i*44);});
+    });
+    // 窗口：浏览器
+    drawWindow(430,300,600,330,'Microsoft Edge','#ffffff',ctx2=>{
+      ctx2.fillStyle='#f3f4f8';ctx2.fillRect(0,0,600,40);
+      ctx2.fillStyle='#fff';ctx2.strokeStyle='#d8dbe3';ctx2.lineWidth=1;
+      ctx2.beginPath();ctx2.roundRect(12,9,576,22,11);ctx2.fill();ctx2.stroke();
+      ctx2.fillStyle='#8a8a95';ctx2.font='12px Segoe UI';ctx2.fillText('🔒  idisplayclone.dev  ·  开发文档',26,24);
+      ctx2.fillStyle='#c9ccd6';ctx2.fillRect(0,40,600,1);
+      ctx2.fillStyle='#1b1b22';ctx2.font='bold 20px Segoe UI';ctx2.fillText('iDisplayClone',24,82);
+      ctx2.fillStyle='#6b6b76';ctx2.font='13px Segoe UI';
+      ctx2.fillText('Windows 投屏到 iPad · 开发阶段预览',24,110);
+      ctx2.fillStyle='#7b5cff';ctx2.beginPath();ctx2.roundRect(24,130,130,32,7);ctx2.fill();
+      ctx2.fillStyle='#fff';ctx2.font='bold 13px Segoe UI';ctx2.fillText('开始投屏',48,151);
+      for(let i=0;i<3;i++){ctx2.fillStyle='#eef0f5';ctx2.beginPath();ctx2.roundRect(24,180+i*38,520,26,5);ctx2.fill();}
+    });
+    ctx.restore();
+
+    // 任务栏
+    const tb=Math.max(48,h*0.075);
+    ctx.fillStyle='rgba(20,22,32,.82)'; ctx.fillRect(0,h-tb,w,tb);
+    const icons=['⊞','🔍','📁','🌐','💻','📷','⚙️'];
+    const total=icons.length*54; let sx=(w-total)/2;
+    icons.forEach((ic,i)=>{
+      ctx.fillStyle=i===4?'rgba(123,92,255,.55)':'rgba(255,255,255,.08)';
+      ctx.beginPath();ctx.roundRect(sx+i*54+6,(h-tb)/2+tb/2-18,36,36,9);ctx.fill();
+      ctx.font='20px Segoe UI Emoji';ctx.fillStyle='#fff';ctx.textAlign='center';
+      ctx.fillText(ic,sx+i*54+24,h-tb/2+7);ctx.textAlign='left';
+    });
+    // 时钟
+    const now=new Date();
+    const time=now.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+    ctx.fillStyle='#fff';ctx.font='12px Segoe UI';ctx.textAlign='right';
+    ctx.fillText(time,w-18,h-tb/2+3);
+    ctx.fillStyle='#b9bcc8';ctx.font='10px Segoe UI';
+    ctx.fillText(now.toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'}),w-18,h-tb/2+17);
+    ctx.textAlign='left';
+
+    // 动态鼠标
+    mouse.x+=(mouseTarget.x-mouse.x)*.06; mouse.y+=(mouseTarget.y-mouse.y)*.06;
+    ctx.save();ctx.translate(mouse.x*sc+(w-1280*sc)/2,mouse.y*sc+(h-720*sc)/2);
+    ctx.fillStyle='#fff';ctx.strokeStyle='#000';ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(0,20);ctx.lineTo(5,15);ctx.lineTo(9,22);ctx.lineTo(12,20);ctx.lineTo(8,13);ctx.lineTo(15,12);ctx.closePath();
+    ctx.fill();ctx.stroke();ctx.restore();
+
+    countFrame(); raf=requestAnimationFrame(drawDemo);
+  }
+  function drawDeskIcon(x,y,color,label){
+    ctx.fillStyle=color;ctx.beginPath();ctx.roundRect(x,y,34,34,7);ctx.fill();
+    ctx.fillStyle='#fff';ctx.font='16px Segoe UI Emoji';ctx.fillText('▣',x+9,y+24);
+    ctx.fillStyle='#fff';ctx.font='11px Segoe UI';ctx.fillText(label,x-4,y+50);
+  }
+  function drawWindow(x,y,ww,hh,title,body,bgDraw){
+    ctx.save();ctx.shadowColor='rgba(0,0,0,.4)';ctx.shadowBlur=24;ctx.shadowOffsetY=8;
+    ctx.fillStyle='#fff';ctx.beginPath();ctx.roundRect(x,y,ww,hh,10);ctx.fill();ctx.restore();
+    ctx.save();ctx.beginPath();ctx.roundRect(x,y,ww,hh,10);ctx.clip();
+    ctx.fillStyle='#2b2b36';ctx.fillRect(x,y,ww,34);
+    ctx.fillStyle='#fff';ctx.font='12px Segoe UI';ctx.fillText(title,x+14,y+22);
+    ctx.fillStyle='#ff6b6b';ctx.beginPath();ctx.arc(x+ww-18,y+17,5,0,7);ctx.fill();
+    ctx.fillStyle='#febc2e';ctx.beginPath();ctx.arc(x+ww-34,y+17,5,0,7);ctx.fill();
+    ctx.fillStyle='#28c840';ctx.beginPath();ctx.arc(x+ww-50,y+17,5,0,7);ctx.fill();
+    ctx.translate(x,y+34);bgDraw(ctx);ctx.restore();
+  }
+  // 随机移动模拟鼠标
+  setInterval(()=>{ mouseTarget={x:150+Math.random()*950,y:100+Math.random()*480}; },1800);
+
+  // 画布触摸回传（演示时给提示反馈）
+  viewer.addEventListener('pointerdown',e=>{
+    if(mode==='demo'){ const h=$('hint'); h.textContent='✓ 已回传点击坐标 → Windows (演示)';
+      setTimeout(()=>h.textContent='点击=左键 · 长按=右键 · 拖动=移动',900); }
+  });
+
+  fitCanvas();
+})();
+</script>
+</body>
+</html>
