@@ -155,9 +155,9 @@
 		1BED3F58BD15466E81EA34CB /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
-				LastUpgradeCheck = 1100;
+				LastUpgradeCheck = 1170;
 				TargetAttributes = {
-					B7CDD2EE04F4449D8F4A7EE6 = { CreatedOnToolsVersion = 15.0; };
+					B7CDD2EE04F4449D8F4A7EE6 = { CreatedOnToolsVersion = 11.7; };
 				};
 			};
 			buildConfigurationList = BEDB781713FE497DA422D7AA /* Build configuration list for PBXProject "iDisplayReceiver" */;

@@ -4,6 +4,7 @@
 
 #import "IDDevicesViewController.h"
 #import "IDViewerViewController.h"
+#import "IDProtocol.h"
 
 @interface IDDevicesViewController () {
     IDDiscovery *_discovery;
