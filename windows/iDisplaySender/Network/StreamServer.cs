@@ -130,13 +130,16 @@ namespace iDisplaySender
             private Thread _readThread, _writeThread, _heartbeatThread;
             private IFrameEncoder _encoder;
             private ScreenCapturer _capturer;
+            private AudioCapturer _audio;
             private byte[] _pendingFrame;
             private byte _pendingType, _pendingFlags;
             private readonly object _frameLock = new object();
+            private readonly object _streamLock = new object(); // 视频帧与音频帧统一写锁，避免交错
             private uint _frameId;
             private long _lastPongTicks;
             private int _width, _height, _fps, _bitrateKbps;
             private bool _allowInput;
+            private volatile int _adaptiveFps; // 自适应后的实际帧率
 
             public event Action<string> OnLog;
             public event Action<int, int> OnStats;
@@ -214,6 +217,7 @@ namespace iDisplaySender
                     if (_width % 2 != 0) _width--;
                     if (_height % 2 != 0) _height--;
                     _fps = _settings.Fps;
+                    _adaptiveFps = _fps;
                     _bitrateKbps = _settings.BitrateKbps;
                     string codec = ChooseCodec(msg.Codecs);
                     InitEncoder(codec);
@@ -225,6 +229,29 @@ namespace iDisplaySender
                     ack.Width = _width; ack.Height = _height;
                     ack.Fps = _fps; ack.Bitrate = _bitrateKbps * 1000;
                     ack.Session = Guid.NewGuid().ToString("N").Substring(0, 8);
+
+                    // 声音投屏：客户端声明支持 audio 且本机开启了开关才启动
+                    bool clientAudio = msg.Audio ?? false;
+                    if (_settings.EnableAudio && clientAudio)
+                    {
+                        _audio = new AudioCapturer();
+                        _audio.OnPcmData += SendAudioPcm;
+                        _audio.OnError += (m) => Log(m);
+                        if (_audio.Start())
+                        {
+                            ack.Audio = true;
+                            ack.AudioRate = AudioCapturer.TargetRate;
+                            ack.AudioChannels = AudioCapturer.TargetChannels;
+                            Log("声音投屏已启用: 16kHz/单声道/16bit PCM");
+                        }
+                        else
+                        {
+                            _audio.Dispose();
+                            _audio = null;
+                            ack.Audio = false;
+                        }
+                    }
+
                     SendControl(ack);
                     Action<string, int, int> si = OnSessionInfo;
                     if (si != null) si(ack.Codec, _width, _height);
@@ -268,7 +295,8 @@ namespace iDisplaySender
 
             private void InitEncoder(string codec)
             {
-                _capturer = new ScreenCapturer(_settings.ShowCursor);
+                _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex, _settings.ShowCursor);
+                Log("投屏源: " + CaptureSourceName(_settings.CaptureSource));
                 if (codec == "h264")
                 {
                     try
@@ -290,10 +318,11 @@ namespace iDisplaySender
             {
                 int frames = 0, kbps = 0;
                 DateTime lastStat = DateTime.UtcNow;
-                long interval = 10000000L / Math.Max(1, _fps);
+                int slowSamples = 0, fastSamples = 0; // 帧率自适应统计
                 while (_running)
                 {
                     if (_encoder == null) { Thread.Sleep(20); continue; }
+                    long interval = 10000000L / Math.Max(1, _adaptiveFps);
                     long t0 = DateTime.UtcNow.Ticks;
                     try
                     {
@@ -325,8 +354,11 @@ namespace iDisplaySender
                         {
                             byte[] header = Protocol.BuildHeader(type, flags, Protocol.NowMs(),
                                                                  _frameId++, frame.Length);
-                            _stream.Write(header, 0, header.Length);
-                            _stream.Write(frame, 0, frame.Length);
+                            lock (_streamLock)
+                            {
+                                _stream.Write(header, 0, header.Length);
+                                _stream.Write(frame, 0, frame.Length);
+                            }
                             frames++;
                             kbps += frame.Length;
                         }
@@ -335,6 +367,30 @@ namespace iDisplaySender
 
                     long elapsed = DateTime.UtcNow.Ticks - t0;
                     long sleep = interval - elapsed;
+
+                    // 帧率自适应：连续编码超时则降帧保流畅；持续宽裕则逐步回升到目标帧率
+                    if (_settings.AdaptiveFps)
+                    {
+                        if (elapsed > interval * 12 / 10) { slowSamples++; fastSamples = 0; }
+                        else if (elapsed < interval * 6 / 10) { fastSamples++; slowSamples = 0; }
+                        else { slowSamples = 0; fastSamples = 0; }
+                        if (slowSamples >= 5 && _adaptiveFps > 15)
+                        {
+                            _adaptiveFps = Math.Max(15, _adaptiveFps - 5);
+                            slowSamples = 0;
+                            Log("网络/编码吃紧，帧率自适应降至 " + _adaptiveFps + "fps");
+                        }
+                        else if (fastSamples >= 40 && _adaptiveFps < _fps)
+                        {
+                            _adaptiveFps = Math.Min(_fps, _adaptiveFps + 5);
+                            fastSamples = 0;
+                        }
+                    }
+                    else
+                    {
+                        _adaptiveFps = _fps;
+                    }
+
                     if (sleep > 0) Thread.Sleep((int)(sleep / 10000));
 
                     if ((DateTime.UtcNow - lastStat).TotalSeconds >= 1)
@@ -346,13 +402,30 @@ namespace iDisplaySender
                 }
             }
 
+            /// <summary>音频采集回调：把 PCM 数据以 TypeAudio 帧推给接收端。</summary>
+            private void SendAudioPcm(byte[] pcm)
+            {
+                if (!_running || pcm == null || pcm.Length == 0) return;
+                try
+                {
+                    byte[] header = Protocol.BuildHeader(Protocol.TypeAudio, 0, Protocol.NowMs(),
+                                                         _frameId++, pcm.Length);
+                    lock (_streamLock)
+                    {
+                        _stream.Write(header, 0, header.Length);
+                        _stream.Write(pcm, 0, pcm.Length);
+                    }
+                }
+                catch { /* 音频发送失败不影响视频 */ }
+            }
+
             private void SendControl(ControlMessage msg)
             {
                 try
                 {
                     byte[] payload = Protocol.SerializeControl(msg);
                     byte[] header = Protocol.BuildHeader(Protocol.TypeControl, 0, Protocol.NowMs(), 0, payload.Length);
-                    lock (_stream)
+                    lock (_streamLock)
                     {
                         _stream.Write(header, 0, header.Length);
                         _stream.Write(payload, 0, payload.Length);
@@ -390,9 +463,21 @@ namespace iDisplaySender
                 Close();
             }
 
+            private static string CaptureSourceName(CaptureMode mode)
+            {
+                switch (mode)
+                {
+                    case CaptureMode.PrimaryScreen: return "主屏";
+                    case CaptureMode.SecondaryScreen: return "副屏";
+                    case CaptureMode.Window: return "窗口";
+                    default: return "整个桌面";
+                }
+            }
+
             public void Close()
             {
                 _running = false;
+                if (_audio != null) { try { _audio.Dispose(); } catch { } _audio = null; }
                 try { _stream.Close(); } catch { }
                 try { _client.Close(); } catch { }
                 if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }

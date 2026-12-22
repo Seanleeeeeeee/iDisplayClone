@@ -62,6 +62,7 @@
     <Compile Include="Models\AppSettings.cs" />
     <Compile Include="Models\PeerDevice.cs" />
     <Compile Include="Capture\ScreenCapturer.cs" />
+    <Compile Include="Capture\AudioCapturer.cs" />
     <Compile Include="Encoding\IFrameEncoder.cs" />
     <Compile Include="Encoding\MjpegEncoder.cs" />
     <Compile Include="Encoding\H264Encoder.cs" />

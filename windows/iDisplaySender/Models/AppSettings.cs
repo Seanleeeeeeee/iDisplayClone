@@ -6,6 +6,10 @@ namespace iDisplaySender
 {
     public enum CodecPreference { Auto, H264, Mjpeg }
     public enum QualityPreset { Smooth, Standard, HD, Ultra }
+    /// <summary>投屏内容来源：整个桌面 / 主屏 / 副屏 / 单个窗口。</summary>
+    public enum CaptureMode { FullDesktop, PrimaryScreen, SecondaryScreen, Window }
+    /// <summary>连接方式：自动发现（无线为主） / 有线直连（手动指定本机网卡 IP）。</summary>
+    public enum ConnectionMode { AutoDiscover, WiredDirect }
 
     [Serializable]
     public class AppSettings
@@ -24,6 +28,14 @@ namespace iDisplaySender
         public bool MinimizeToTray = true;
         public bool AllowInput = true;
         public string LastTargetIp = "";
+
+        // ---- 新增：投屏源 / 声音 / 帧率自适应 / 有线直连 ----
+        public CaptureMode CaptureSource = CaptureMode.FullDesktop; // 投屏内容
+        public int CaptureIndex = 0;                                 // 副屏/窗口序号
+        public bool EnableAudio = false;                             // 声音投屏开关
+        public bool AdaptiveFps = true;                              // 帧率自适应
+        public ConnectionMode ConnectMode = ConnectionMode.AutoDiscover; // 连接模式
+        public string BindIp = "";                                   // 有线直连时绑定的本机网卡 IP
 
         private static string SettingsPath
         {

@@ -17,6 +17,7 @@ namespace iDisplaySender
 
         public const byte TypeH264 = 0x01;
         public const byte TypeMjpeg = 0x02;
+        public const byte TypeAudio = 0x03; // PCM 16bit 音频帧（可选）
         public const byte TypeControl = 0x10;
 
         public const byte FlagKeyframe = 0x01;
@@ -139,6 +140,9 @@ namespace iDisplaySender
         [DataMember(Name = "screenW", EmitDefaultValue = false)] public int? ScreenW;
         [DataMember(Name = "screenH", EmitDefaultValue = false)] public int? ScreenH;
         [DataMember(Name = "codecs", EmitDefaultValue = false)] public string[] Codecs;
+        [DataMember(Name = "audio", EmitDefaultValue = false)] public bool? Audio;       // 是否启用声音投屏
+        [DataMember(Name = "audioRate", EmitDefaultValue = false)] public int? AudioRate; // 采样率
+        [DataMember(Name = "audioCh", EmitDefaultValue = false)] public int? AudioChannels; // 声道数
         [DataMember(Name = "token", EmitDefaultValue = false)] public string Token;
         [DataMember(Name = "x", EmitDefaultValue = false)] public double? X;
         [DataMember(Name = "y", EmitDefaultValue = false)] public double? Y;

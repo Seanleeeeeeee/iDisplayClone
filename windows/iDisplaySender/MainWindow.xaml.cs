@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Net;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -51,7 +54,27 @@ namespace iDisplaySender
             CursorCheck.IsChecked = _settings.ShowCursor;
             AllowInputCheck.IsChecked = _settings.AllowInput;
             ReconnectCheck.IsChecked = _settings.AutoReconnect;
+            AdaptiveFpsCheck.IsChecked = _settings.AdaptiveFps;
+            AudioCheck.IsChecked = _settings.EnableAudio;
             ManualIpBox.Text = _settings.LastTargetIp;
+
+            CaptureSourceCombo.SelectedIndex = (int)_settings.CaptureSource;
+            BindIpCombo.ItemsSource = LocalIpAddresses();
+            if (!string.IsNullOrEmpty(_settings.BindIp))
+            {
+                for (int i = 0; i < BindIpCombo.Items.Count; i++)
+                    if ((string)BindIpCombo.Items[i] == _settings.BindIp) { BindIpCombo.SelectedIndex = i; break; }
+            }
+            else if (BindIpCombo.Items.Count > 0) BindIpCombo.SelectedIndex = 0;
+
+            bool wired = _settings.ConnectMode == ConnectionMode.WiredDirect;
+            WiredRadio.IsChecked = wired;
+            WirelessRadio.IsChecked = !wired;
+            ApplyConnectModeUi();
+
+            RefreshCaptureTargets();
+            UpdateCaptureInfo();
+            UpdateAudioInfo();
         }
 
         private static int FpsIndex(int fps)
@@ -83,7 +106,7 @@ namespace iDisplaySender
             return false;
         }
 
-        /// <summary>供发现层回调注入设备；UDP 发现目前主要面向 iPad 端，这里保留手动与直连入口。</summary>
+        /// <summary>供发现层回调注入设备。</summary>
         public void AddDiscoveredDevice(string name, string ip, string os, string[] codecs)
         {
             Dispatcher.Invoke(() =>
@@ -95,7 +118,8 @@ namespace iDisplaySender
 
         private void DeviceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            // 连接由 iPad 端发起，此列表仅展示状态，按钮不依赖选择
+            PeerDevice d = DeviceList.SelectedItem as PeerDevice;
+            if (d != null) TargetInfo.Text = "目标: " + d.Ip;
         }
 
         private void AddManual_Click(object sender, RoutedEventArgs e)
@@ -104,39 +128,135 @@ namespace iDisplaySender
             if (!IsValidIp(ip)) { OnLog("请输入有效 IP 地址"); return; }
             _manualIp = ip;
             _settings.LastTargetIp = ip;
+            _settings.Save();
             OnLog("已添加手动目标: " + ip + "（iPad 端需连接本机 IP）");
         }
 
         private static bool IsValidIp(string ip)
         {
-            System.Net.IPAddress addr;
-            return System.Net.IPAddress.TryParse(ip, out addr) && addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
+            IPAddress addr;
+            return IPAddress.TryParse(ip, out addr) && addr.AddressFamily == AddressFamily.InterNetwork;
+        }
+
+        // ---------- 连接模式（无线发现 / 有线直连） ----------
+        private void ConnMode_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_initialized) return;
+            ApplyConnectModeUi();
+            _settings.ConnectMode = WiredRadio.IsChecked == true ? ConnectionMode.WiredDirect : ConnectionMode.AutoDiscover;
+            _settings.Save();
+            OnLog(_settings.ConnectMode == ConnectionMode.WiredDirect
+                ? "有线直连模式：用网线/USB 连接 iPad，在 iPad 手动连接里填本机 IP"
+                : "无线发现模式：等待 iPad 通过局域网发现本机");
+        }
+
+        private void ApplyConnectModeUi()
+        {
+            bool wired = WiredRadio.IsChecked == true;
+            WiredPanel.Visibility = wired ? Visibility.Visible : Visibility.Collapsed;
+            DeviceList.Visibility = wired ? Visibility.Collapsed : Visibility.Visible;
+            AvailableDevicesTitle.Visibility = wired ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private static List<string> LocalIpAddresses()
+        {
+            List<string> list = new List<string>();
+            try
+            {
+                foreach (IPAddress a in Dns.GetHostAddresses(Dns.GetHostName()))
+                    if (a.AddressFamily == AddressFamily.InterNetwork) list.Add(a.ToString());
+            }
+            catch { }
+            if (list.Count == 0) list.Add("127.0.0.1");
+            return list;
+        }
+
+        private void BindIpCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized) return;
+            _settings.BindIp = BindIpCombo.SelectedItem as string ?? "";
+            _settings.Save();
         }
 
         // ---------- 连接控制 ----------
         private void Connect_Click(object sender, RoutedEventArgs e)
         {
-            PeerDevice d = DeviceList.SelectedItem as PeerDevice;
-            if (d != null) TargetInfo.Text = "目标: " + d.Ip;
             OnLog("等待 iPad 连接本机 TCP 端口 " + _settings.TcpPort +
-                  "；请在 iPad 接收端选择本机（IP: " + LocalIP() + "）");
-            // 架构：iPad 主动连接 Windows。IP 直连场景在 iPad 端用「手动连接」输入本机 IP。
-        }
-
-        private static string LocalIP()
-        {
-            try
-            {
-                foreach (var a in System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName()))
-                    if (a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) return a.ToString();
-            }
-            catch { }
-            return "本机局域网 IP";
+                  "；请在 iPad 接收端选择本机（IP: " + (_settings.BindIp ?? LocalIpAddresses()[0]) + "）");
         }
 
         private void Disconnect_Click(object sender, RoutedEventArgs e)
         {
             _server.Disconnect();
+        }
+
+        // ---------- 投屏源 ----------
+        private void CaptureSourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized || _settings == null) return;
+            if (CaptureSourceCombo.SelectedIndex < 0) return;
+            _settings.CaptureSource = (CaptureMode)CaptureSourceCombo.SelectedIndex;
+            _settings.Save();
+            RefreshCaptureTargets();
+            UpdateCaptureInfo();
+        }
+
+        private void RefreshTargets_Click(object sender, RoutedEventArgs e)
+        {
+            RefreshCaptureTargets();
+            OnLog("已刷新投屏目标列表");
+        }
+
+        private void RefreshCaptureTargets()
+        {
+            CaptureMode mode = _settings.CaptureSource;
+            bool needTarget = mode == CaptureMode.SecondaryScreen || mode == CaptureMode.Window;
+            CaptureTargetLabel.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
+            CaptureTargetCombo.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
+            RefreshTargetsBtn.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
+            if (!needTarget) return;
+
+            CaptureTargetCombo.Items.Clear();
+            if (mode == CaptureMode.Window)
+            {
+                List<ScreenCapturer.WindowItem> wins = ScreenCapturer.ListWindows();
+                foreach (ScreenCapturer.WindowItem w in wins) CaptureTargetCombo.Items.Add(w.Title);
+                CaptureTargetLabel.Text = "选择窗口（" + wins.Count + " 个）";
+            }
+            else
+            {
+                List<string> screens = ScreenCapturer.ListScreens();
+                for (int i = 1; i < screens.Count; i++) // 跳过第 0 项「整个桌面」
+                    if (!screens[i].StartsWith("主屏")) CaptureTargetCombo.Items.Add(screens[i]);
+                CaptureTargetLabel.Text = "选择副屏（" + CaptureTargetCombo.Items.Count + " 个）";
+            }
+            if (CaptureTargetCombo.Items.Count > 0)
+                CaptureTargetCombo.SelectedIndex = Math.Min(_settings.CaptureIndex, CaptureTargetCombo.Items.Count - 1);
+        }
+
+        private void CaptureTargetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized || _settings == null) return;
+            if (CaptureTargetCombo.SelectedIndex >= 0)
+            {
+                _settings.CaptureIndex = CaptureTargetCombo.SelectedIndex;
+                _settings.Save();
+                UpdateCaptureInfo();
+            }
+        }
+
+        private void UpdateCaptureInfo()
+        {
+            if (CaptureInfo == null) return;
+            string name;
+            switch (_settings.CaptureSource)
+            {
+                case CaptureMode.PrimaryScreen: name = "主屏"; break;
+                case CaptureMode.SecondaryScreen: name = "副屏 #" + (_settings.CaptureIndex + 1); break;
+                case CaptureMode.Window: name = "窗口 #" + (_settings.CaptureIndex + 1); break;
+                default: name = "整个桌面"; break;
+            }
+            CaptureInfo.Text = "投屏源: " + name + "（下次连接生效）";
         }
 
         // ---------- 设置 ----------
@@ -170,10 +290,20 @@ namespace iDisplaySender
 
         private void OptionCheck_Click(object sender, RoutedEventArgs e)
         {
+            if (!_initialized || _settings == null) return;
             _settings.ShowCursor = CursorCheck.IsChecked == true;
             _settings.AllowInput = AllowInputCheck.IsChecked == true;
             _settings.AutoReconnect = ReconnectCheck.IsChecked == true;
+            _settings.AdaptiveFps = AdaptiveFpsCheck.IsChecked == true;
+            _settings.EnableAudio = AudioCheck.IsChecked == true;
             _settings.Save();
+            UpdateAudioInfo();
+        }
+
+        private void UpdateAudioInfo()
+        {
+            if (AudioInfo == null) return;
+            AudioInfo.Text = _settings.EnableAudio ? "声音: 已开启（需接收端支持）" : "声音: 关闭";
         }
 
         private void DeviceNameBox_TextChanged(object sender, TextChangedEventArgs e)
