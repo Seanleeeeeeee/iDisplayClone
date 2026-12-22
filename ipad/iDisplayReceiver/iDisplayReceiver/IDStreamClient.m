@@ -1,0 +1,288 @@
+//
+//  IDStreamClient.m
+//
+
+#import "IDStreamClient.h"
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <netinet/tcp.h>
+#import <arpa/inet.h>
+#import <unistd.h>
+#import <fcntl.h>
+#import <errno.h>
+
+@interface IDStreamClient () {
+    int _sock;
+    BOOL _running;
+    BOOL _connected;
+    NSString *_hostIP;
+    int _hostPort;
+    NSString *_deviceName;
+    NSString *_os;
+    NSTimer *_heartbeatTimer;
+    NSLock *_sendLock;
+    NSDate *_lastPong;
+    int _retryDelay;
+    uint32_t _controlFrameId;
+}
+@end
+
+@implementation IDStreamClient
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _sock = -1;
+        _autoReconnect = YES;
+        _sendLock = [[NSLock alloc] init];
+        _retryDelay = 1;
+    }
+    return self;
+}
+
+- (BOOL)connected { return _connected; }
+
+#pragma mark - 连接生命周期
+
+- (void)connectToHost:(NSString *)ip port:(int)port deviceName:(NSString *)name os:(NSString *)os {
+    [self disconnect];
+    _hostIP = [ip copy];
+    _hostPort = port > 0 ? port : ID_TCP_PORT;
+    _deviceName = [name copy];
+    _os = [os copy];
+    _retryDelay = 1;
+    _controlFrameId = 0;
+    _running = YES;
+    [self emitStatus:[NSString stringWithFormat:@"正在连接 %@", ip]];
+    [self performSelectorInBackground:@selector(connectionLoop) withObject:nil];
+}
+
+/// 后台线程：连接 -> 读循环 -> 断开 -> 指数退避重连
+- (void)connectionLoop {
+    @autoreleasepool {
+        while (_running) {
+            int fd = [self openSocketToHost:_hostIP port:_hostPort];
+            if (fd < 0) {
+                [self emitStatus:[NSString stringWithFormat:@"连接失败，%d 秒后重试", _retryDelay]];
+                [self sleepWithBackoff];
+                continue;
+            }
+            _sock = fd;
+            _lastPong = [NSDate date];
+            [self emitStatus:@"已连接，正在握手"];
+
+            // 发送 hello
+            NSData *hello = [IDProtocol helloWithDeviceName:_deviceName os:_os
+                                                    screenW:[self screenWidth] screenH:[self screenHeight]];
+            [self writeRaw:hello];
+
+            [self startHeartbeat];
+            [self readLoop];          // 阻塞直到断开
+            [self stopHeartbeat];
+            [self closeSocket];
+
+            if (!_running) break;
+            [self emitDisconnect:@"连接已断开"];
+            if (!_autoReconnect) break;
+            [self sleepWithBackoff];
+        }
+    }
+}
+
+- (int)openSocketToHost:(NSString *)ip port:(int)port {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    // TCP_NODELAY 降低延迟
+    int nodelay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    const char *ipc = [ip UTF8String];
+    if (inet_pton(AF_INET, ipc, &addr.sin_addr) <= 0) { close(fd); return -1; }
+
+    // 3 秒连接超时（非阻塞 + select）
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc < 0 && errno != EINPROGRESS) { close(fd); return -1; }
+    fd_set wset; FD_ZERO(&wset); FD_SET(fd, &wset);
+    struct timeval tv; tv.tv_sec = 3; tv.tv_usec = 0;
+    rc = select(fd + 1, NULL, &wset, NULL, &tv);
+    if (rc <= 0) { close(fd); return -1; }
+    int soErr = 0; socklen_t elen = sizeof(soErr);
+    getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &elen);
+    if (soErr != 0) { close(fd); return -1; }
+    fcntl(fd, F_SETFL, flags); // 恢复阻塞
+    return fd;
+}
+
+- (void)sleepWithBackoff {
+    [NSThread sleepForTimeInterval:_retryDelay];
+    _retryDelay = MIN(_retryDelay * 2, 8);
+}
+
+#pragma mark - 读循环
+
+- (void)readLoop {
+    uint8_t headerBuf[ID_FRAME_HEADER_SIZE];
+    while (_running && _sock >= 0) {
+        if (![self readExact:headerBuf length:ID_FRAME_HEADER_SIZE]) break;
+
+        IDFrameHeader fh;
+        if (!IDParseFrameHeader(headerBuf, ID_FRAME_HEADER_SIZE, &fh)) {
+            [self emitStatus:@"收到非法帧头，断开"];
+            break;
+        }
+        if (fh.payloadLen > 32 * 1024 * 1024) { // 防止异常长度
+            [self emitStatus:@"帧长度异常，断开"];
+            break;
+        }
+        NSMutableData *payload = [NSMutableData dataWithLength:fh.payloadLen];
+        if (fh.payloadLen > 0 && ![self readExact:payload.mutableBytes length:fh.payloadLen]) break;
+
+        BOOL keyframe = (fh.flags & IDFrameFlagKeyframe) != 0;
+        if (fh.type == IDFrameTypeControl) {
+            [self handleControl:payload];
+        } else if (fh.type == IDFrameTypeH264 || fh.type == IDFrameTypeMjpeg) {
+            if ([self.delegate respondsToSelector:@selector(streamClient:didReceiveFrame:type:keyframe:)])
+                [self.delegate streamClient:self didReceiveFrame:payload type:(IDFrameType)fh.type keyframe:keyframe];
+        }
+    }
+}
+
+/// 精确读取 length 字节，连接关闭/中断返回 NO
+- (BOOL)readExact:(void *)buf length:(NSUInteger)length {
+    uint8_t *p = (uint8_t *)buf;
+    NSUInteger got = 0;
+    while (got < length && _running && _sock >= 0) {
+        ssize_t n = recv(_sock, p + got, length - got, 0);
+        if (n <= 0) return NO;
+        got += (NSUInteger)n;
+    }
+    return got == length;
+}
+
+- (void)handleControl:(NSData *)data {
+    NSDictionary *msg = [IDProtocol parseControl:data];
+    if (!msg) return;
+    NSString *cmd = msg[@"cmd"];
+    if ([cmd isEqualToString:@"hello_ack"]) {
+        _connected = YES;
+        _retryDelay = 1;
+        BOOL ok = msg[@"ok"] ? [msg[@"ok"] boolValue] : YES;
+        if (!ok) {
+            [self emitStatus:@"服务端拒绝连接"];
+            return;
+        }
+        NSString *codec = msg[@"codec"] ?: @"unknown";
+        int w = msg[@"width"] ? [msg[@"width"] intValue] : 0;
+        int h = msg[@"height"] ? [msg[@"height"] intValue] : 0;
+        [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d", codec, w, h]];
+        if ([self.delegate respondsToSelector:@selector(streamClient:didConnectWithCodec:width:height:)])
+            [self.delegate streamClient:self didConnectWithCodec:codec width:w height:h];
+    } else if ([cmd isEqualToString:@"ping"]) {
+        _lastPong = [NSDate date];
+        [self sendControl:@{ @"cmd": @"pong", @"t": @([IDProtocol nowMs]) }];
+    } else if ([cmd isEqualToString:@"pong"]) {
+        _lastPong = [NSDate date];
+    } else if ([cmd isEqualToString:@"bye"]) {
+        [self emitStatus:[NSString stringWithFormat:@"对端断开: %@", msg[@"reason"] ?: @""]];
+        _running = NO;
+    }
+}
+
+#pragma mark - 心跳
+
+- (void)startHeartbeat {
+    _lastPong = [NSDate date];
+    _heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                       target:self
+                                                     selector:@selector(heartbeatTick)
+                                                     userInfo:nil
+                                                      repeats:YES];
+}
+
+- (void)heartbeatTick {
+    if (!_running || _sock < 0) return;
+    double idle = [[NSDate date] timeIntervalSinceDate:_lastPong];
+    if (idle > 6.0) {
+        [self emitStatus:@"心跳超时，重连中"];
+        [self closeSocket];
+        return;
+    }
+    [self sendControl:@{ @"cmd": @"ping", @"t": @([IDProtocol nowMs]) }];
+}
+
+- (void)stopHeartbeat {
+    if (_heartbeatTimer) { [_heartbeatTimer invalidate]; _heartbeatTimer = nil; }
+}
+
+#pragma mark - 发送
+
+- (void)sendControl:(NSDictionary *)dict {
+    if (_sock < 0) return;
+    NSData *frame = [IDProtocol frameWithControl:dict frameId:_controlFrameId++];
+    [self writeRaw:frame];
+}
+
+- (void)sendTouchX:(double)x y:(double)y action:(NSString *)action dx:(double)dx dy:(double)dy {
+    [self sendControl:@{
+        @"cmd": @"input", @"x": @(x), @"y": @(y), @"action": action,
+        @"buttons": @1, @"dx": @(dx), @"dy": @(dy)
+    }];
+}
+
+- (void)writeRaw:(NSData *)data {
+    [_sendLock lock];
+    if (_sock >= 0) {
+        const uint8_t *p = data.bytes;
+        NSUInteger total = data.length, sent = 0;
+        while (sent < total) {
+            ssize_t n = send(_sock, p + sent, total - sent, 0);
+            if (n <= 0) break;
+            sent += (NSUInteger)n;
+        }
+    }
+    [_sendLock unlock];
+}
+
+#pragma mark - 工具
+
+- (NSInteger)screenWidth {
+    CGRect b = [UIScreen mainScreen].bounds;
+    return (NSInteger)(b.size.width * [UIScreen mainScreen].scale);
+}
+- (NSInteger)screenHeight {
+    CGRect b = [UIScreen mainScreen].bounds;
+    return (NSInteger)(b.size.height * [UIScreen mainScreen].scale);
+}
+
+- (void)closeSocket {
+    if (_sock >= 0) { close(_sock); _sock = -1; }
+    _connected = NO;
+}
+
+- (void)disconnect {
+    _running = NO;
+    [self stopHeartbeat];
+    [self closeSocket];
+    [self emitDisconnect:@"已断开"];
+}
+
+- (void)emitStatus:(NSString *)s {
+    if ([self.delegate respondsToSelector:@selector(streamClient:status:)])
+        [self.delegate streamClient:self status:s];
+}
+- (void)emitDisconnect:(NSString *)reason {
+    if ([self.delegate respondsToSelector:@selector(streamClientDidDisconnect:reason:)])
+        [self.delegate streamClientDidDisconnect:self reason:reason];
+}
+
+- (void)dealloc {
+    [self disconnect];
+}
+
+@end

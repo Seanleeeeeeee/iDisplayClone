@@ -1,0 +1,146 @@
+# iDisplayClone 传输协议 v1 (IDP/1)
+
+本文是 Windows 发送端与 iPad 接收端共享的对接契约。**任何一端改动协议都必须同步另一端并递增 `PROTOCOL_VERSION`。**
+
+## 1. 总体架构
+
+```
+                 UDP 广播发现 (端口 8899)
+   iPad  <------------------------------>  Windows
+  接收端                                  发送端
+                 TCP 控制+数据 (端口 8900)
+   iPad  <==============================>  Windows
+        hello/心跳/触摸  ⇄  视频帧/确认
+```
+
+- **发现层**：UDP 广播，无连接，用于 iPad 找到局域网内的 Windows 主机。
+- **传输层**：单条 TCP 长连接，同时承载视频帧（二进制）与控制消息（JSON 文本帧）。使用 `TCP_NODELAY` 降低延迟。
+- **可靠与实时权衡**：TCP 保证字节有序可靠；实时性通过"帧队列只保留最新帧 + 丢弃过期帧"实现，避免延迟累积。
+
+## 2. 发现协议（UDP 8899）
+
+报文为 UTF-8 JSON，单条 UDP 数据报内完成，最大 1024 字节。
+
+### 2.1 探测（iPad → 广播）
+```json
+{"m":"probe","v":1}
+```
+
+### 2.2 应答（Windows → iPad 单播）
+```json
+{"m":"beacon","v":1,"name":"张三的电脑","host":"Windows 11","tcp":8900,"codecs":["h264","mjpeg"],"ver":"1.0.0"}
+```
+
+### 2.3 主动广播（Windows → 255.255.255.255:8899，每 3 秒）
+与 beacon 相同的 JSON。iPad 可直接监听广播省去 probe。
+
+> 字段说明：`tcp` 为 TCP 监听端口；`codecs` 为该主机支持的编码器列表；`name` 为显示名。
+
+## 3. TCP 帧协议
+
+### 3.1 帧头（24 字节，小端序）
+| 偏移 | 长度 | 类型 | 字段 | 说明 |
+|---:|---:|---|---|---|
+| 0 | 4 | uint32 | magic | 固定 `0x31464449`（ASCII "IDF1" 小端） |
+| 4 | 1 | uint8 | version | 协议版本 = 1 |
+| 5 | 1 | uint8 | type | 帧类型，见 3.2 |
+| 6 | 1 | uint8 | flags | 位标志，见 3.3 |
+| 7 | 1 | uint8 | reserved | 保留 = 0 |
+| 8 | 8 | int64 | timestamp | Unix 毫秒时间戳 |
+| 16 | 4 | uint32 | frameId | 帧序号，单调递增 |
+| 20 | 4 | uint32 | payloadLen | 负载字节数 |
+| 24 | N | bytes | payload | 负载 |
+
+### 3.2 帧类型 type
+| 值 | 名称 | 负载 |
+|---:|---|---|
+| 0x01 | VIDEO_H264 | Annex-B 格式 H.264（含 SPS/PPS，作为关键帧起始） |
+| 0x02 | VIDEO_MJPEG | 单个 JPEG 图像 |
+| 0x10 | CONTROL | UTF-8 JSON 控制消息 |
+| 0x20 | AUTH | 认证请求（保留） |
+
+### 3.3 flags 位标志
+| 位 | 名称 | 说明 |
+|---:|---|---|
+| 0 (0x01) | KEYFRAME | H.264 关键帧（含 IDR + SPS/PPS） |
+| 1 (0x02) | URGENT | 紧急帧（如分辨率切换后的首帧） |
+
+### 3.4 控制消息（type=0x10，payload 为 JSON）
+
+**握手**
+```json
+// iPad → Windows
+{"cmd":"hello","device":"iPad Pro","os":"8.4.1","screenW":2048,"screenH":1536,"codecs":["h264","mjpeg"],"token":""}
+// Windows → iPad
+{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true}
+```
+
+**心跳**
+```json
+{"cmd":"ping","t":1710000000000}
+{"cmd":"pong","t":1710000000000}
+```
+
+**画质切换（双向）**
+```json
+{"cmd":"set_quality","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000}
+```
+
+**触摸输入（iPad → Windows）** —— 坐标为相对屏幕的归一化值 0..1
+```json
+{"cmd":"input","x":0.52,"y":0.31,"action":"down|move|up|right|scroll","buttons":1,"dx":0,"dy":0}
+```
+- `action=down/move/up`：左键按下/移动/抬起
+- `action=right`：右键单击（在 x,y 处）
+- `action=scroll`：`dx,dy` 为滚动量（像素）
+
+**断开与错误**
+```json
+{"cmd":"bye","reason":"user"}
+{"cmd":"error","code":1001,"msg":"unsupported codec"}
+```
+
+## 4. 连接状态机
+
+```
+   [发现] --TCP connect--> [等待hello] --hello/ack--> [推流中] <--> [心跳]
+                                                          |
+                                                    超时/断开/bye
+                                                          v
+                                                   [重连退避 1/2/4/8s]
+```
+
+1. 连接建立后 5 秒内未收到 hello → 服务端关闭连接。
+2. 心跳周期 2 秒；连续 3 次未收到对端心跳 → 判定断线。
+3. 断线后客户端按 1s→2s→4s→8s 指数退避重连；重连成功后重置退避。
+4. 服务端在同一时刻只服务一个接收端；新连接会踢掉旧连接。
+
+## 5. 画质与性能基线
+
+| 档位 | 分辨率 | 帧率 | H.264 码率 | MJPEG 质量 |
+|---|---|---:|---:|---:|
+| 流畅 | 1280×720 | 20 | 1.5 Mbps | 65 |
+| 标准 | 1600×900 | 30 | 3 Mbps | 75 |
+| 高清 | 1920×1080 | 30 | 5 Mbps | 82 |
+| 超清 | 2560×1440 | 30 | 8 Mbps | 88 |
+
+- H.264 Profile 固定 **Baseline**（兼容 iOS 8 VideoToolbox 硬件解码），Level 自动。
+- 关键帧间隔 2 秒；分辨率/码率切换时强制关键帧。
+- 帧队列深度 1：只编码/发送最新帧，过期帧直接丢弃。
+
+## 6. 有线连接说明
+
+iPad 没有标准以太网口，有线连接通过以下任一方式实现，协议层无需改动：
+1. **USB 网络共享**：Windows 移动热点通过 USB 共享给 iPad（iPad 走 USB 网卡）。
+2. **USB-C/Lightning 转以太网适配器**：iPad 通过适配器接入同一局域网。
+3. **USB 反向 tether**：iTunes/ Finder 的 USB 连接配合代理（进阶）。
+
+以上方式下 iPad 与 Windows 处于同一 IP 网段，发现与 TCP 连接流程完全一致。若广播被隔离，可在 iPad 端手动输入 Windows 的 IP 直连。
+
+## 7. 兼容性矩阵
+
+| iPadOS/iOS | H.264 硬解 | MJPEG 软解 | 触摸回传 | 说明 |
+|---|---|---|---|---|
+| 8.4.1 ~ 9.x | ✅ VideoToolbox | ✅ | ✅ | 最低部署目标 |
+| 10.x ~ 12.x | ✅ | ✅ | ✅ | 需适配状态栏安全区 |
+| 13.x ~ 17.x+ | ✅ | ✅ | ✅ | 使用 `@available` 适配新 API |

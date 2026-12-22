@@ -1,0 +1,232 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using iDisplaySender.Media;
+
+namespace iDisplaySender
+{
+    /// <summary>
+    /// 基于 Media Foundation H.264 Encoder MFT 的硬件/软件编码器。
+    /// 输入 RGB32 位图 -> NV12 -> H.264 Annex-B（带 SPS/PPS，VideoToolbox 可直接解码）。
+    /// 若本机不可用（无 MF / 无编码器），构造抛异常，由上层自动回退 MJPEG。
+    /// </summary>
+    internal class H264Encoder : IFrameEncoder
+    {
+        private IMFTransform _mft;
+        private IMFMediaType _inType;
+        private IMFMediaType _outType;
+        private IMFSample _outSample;
+        private IMFMediaBuffer _outBuffer;
+        private int _width, _height, _fps, _bitrate;
+        private long _frameIndex;
+        private bool _coInited;
+        private bool _mfStarted;
+        private static readonly object InitLock = new object();
+        private static bool _globalMfStarted;
+
+        public string Name { get { return "H.264"; } }
+        public byte FrameType { get { return Protocol.TypeH264; } }
+
+        public H264Encoder(int width, int height, int fps, int bitrateKbps)
+        {
+            _width = width; _height = height; _fps = fps; _bitrate = bitrateKbps * 1000;
+            // H.264 编码器要求宽高为偶数
+            _width -= _width % 2; _height -= _height % 2;
+            Initialize();
+        }
+
+        private void Check(int hr, string step)
+        {
+            if (hr < 0) throw new InvalidOperationException(step + " 失败, HRESULT=0x" + hr.ToString("X8"));
+        }
+
+        private void Initialize()
+        {
+            lock (InitLock)
+            {
+                int hr = MF.CoInitializeEx(IntPtr.Zero, 2); // COINIT_APARTMENTTHREADED
+                if (hr == 0 || hr == 1) _coInited = true;   // S_OK / S_FALSE(已初始化)
+
+                if (!_globalMfStarted)
+                {
+                    hr = MF.MFStartup(MF.MF_VERSION, 0);
+                    if (hr == 0 || hr == MF.MF_E_MULTIPLE_STARTUPS)
+                    {
+                        _globalMfStarted = true; _mfStarted = true;
+                    }
+                    else throw new InvalidOperationException("MFStartup 失败 0x" + hr.ToString("X8"));
+                }
+            }
+
+            Guid clsid = MF.CLSID_CMSH264EncoderMFT;
+            Guid iid = MF.IID_IMFTransform;
+            IntPtr pUnk;
+            Check(MF.CoCreateInstance(ref clsid, IntPtr.Zero, MF.CLSCTX_INPROC_SERVER, ref iid, out pUnk), "创建 H.264 编码器");
+            _mft = (IMFTransform)Marshal.GetObjectForIUnknown(pUnk);
+            Marshal.Release(pUnk);
+
+            // 输出类型（H.264）
+            Check(MF.MFCreateMediaType(out _outType), "创建输出媒体类型");
+            Guid video = MF.MFMediaType_Video, h264 = MF.MFVideoFormat_H264;
+            Check(_outType.SetGUID(ref MF.MF_MT_MAJOR_TYPE, ref video), "设置主类型");
+            Check(_outType.SetGUID(ref MF.MF_MT_SUBTYPE, ref h264), "设置 H264 子类型");
+            ulong frameSize = ((ulong)(uint)_width << 32) | (uint)_height;
+            ulong frameRate = ((ulong)(uint)_fps << 32) | 1UL;
+            Check(_outType.SetUINT64(ref MF.MF_MT_FRAME_SIZE, frameSize), "设置帧尺寸");
+            Check(_outType.SetUINT64(ref MF.MF_MT_FRAME_RATE, frameRate), "设置帧率");
+            Check(_outType.SetUINT32(ref MF.MF_MT_AVG_BITRATE, (uint)_bitrate), "设置码率");
+            Check(_outType.SetUINT32(ref MF.MF_MT_INTERLACE_MODE, 2), "设置逐行扫描");
+            // Baseline Profile ID = 66，兼容 iOS 8 VideoToolbox 硬解
+            Guid mp2Profile = MF.MF_MT_MPEG2_PROFILE;
+            _outType.SetUINT32(ref mp2Profile, 66);
+            Check(_mft.SetOutputType(0, _outType, 0), "协商输出类型");
+
+            // 输入类型：优先 NV12，回退 IYUV/I420
+            if (!TrySetInputType(MF.MFVideoFormat_NV12))
+                if (!TrySetInputType(new Guid("56555949-0000-0010-8000-00AA00389B71"))) // IYUV
+                    throw new InvalidOperationException("编码器不支持 NV12/IYUV 输入");
+
+            // 预建输出 sample
+            MFT_OUTPUT_STREAM_INFO info;
+            Check(_mft.GetOutputStreamInfo(0, out info), "获取输出流信息");
+            uint outSize = info.cbSize > 0 ? info.cbSize : (uint)(_width * _height * 3);
+            Check(MF.MFCreateSample(out _outSample), "创建输出 sample");
+            Check(MF.MFCreateMemoryBuffer(outSize, out _outBuffer), "创建输出 buffer");
+            Check(_outSample.AddBuffer(_outBuffer), "附加输出 buffer");
+        }
+
+        private bool TrySetInputType(Guid subtype)
+        {
+            for (uint i = 0; i < 32; i++)
+            {
+                IMFMediaType t;
+                int hr = _mft.GetInputAvailableType(0, i, out t);
+                if (hr < 0) break;
+                Guid g;
+                Guid subKey = MF.MF_MT_SUBTYPE;
+                if (t.GetGUID(ref subKey, out g) == 0 && g == subtype)
+                {
+                    Guid video = MF.MFMediaType_Video;
+                    t.SetGUID(ref MF.MF_MT_MAJOR_TYPE, ref video);
+                    ulong frameSize = ((ulong)(uint)_width << 32) | (uint)_height;
+                    ulong frameRate = ((ulong)(uint)_fps << 32) | 1UL;
+                    t.SetUINT64(ref MF.MF_MT_FRAME_SIZE, frameSize);
+                    t.SetUINT64(ref MF.MF_MT_FRAME_RATE, frameRate);
+                    t.SetUINT32(ref MF.MF_MT_INTERLACE_MODE, 2);
+                    int r = _mft.SetInputType(0, t, 0);
+                    _inType = t;
+                    return r == 0;
+                }
+                Marshal.ReleaseComObject(t);
+            }
+            return false;
+        }
+
+        public bool Encode(Bitmap frame, out byte[] outData, out bool isKeyframe)
+        {
+            outData = null; isKeyframe = false;
+            try
+            {
+                byte[] nv12 = RgbToNv12(frame);
+                IMFMediaBuffer inBuf;
+                Check(MF.MFCreateMemoryBuffer((uint)nv12.Length, out inBuf), "创建输入 buffer");
+                IntPtr ptr; uint max, cur;
+                Check(inBuf.Lock(out ptr, out max, out cur), "锁定输入 buffer");
+                Marshal.Copy(nv12, 0, ptr, nv12.Length);
+                inBuf.SetCurrentLength((uint)nv12.Length);
+                inBuf.Unlock();
+
+                IMFSample inSample;
+                Check(MF.MFCreateSample(out inSample), "创建输入 sample");
+                inSample.AddBuffer(inBuf);
+                Marshal.ReleaseComObject(inBuf);
+                inSample.SetSampleTime(_frameIndex * 10000000L / _fps);
+
+                int hr = _mft.ProcessInput(0, inSample, 0);
+                Marshal.ReleaseComObject(inSample);
+                if (hr < 0) return false;
+
+                MFT_OUTPUT_DATA_BUFFER[] outputs = new MFT_OUTPUT_DATA_BUFFER[1];
+                outputs[0].dwStreamID = 0;
+                outputs[0].pSample = _outSample;
+                uint status;
+                hr = _mft.ProcessOutput(0, 1, outputs, out status);
+                if (hr == MF.MF_E_TRANSFORM_NEED_MORE_INPUT) return false;
+                if (hr < 0) return false;
+
+                IMFMediaBuffer encBuf;
+                Check(_outSample.ConvertToContiguousBuffer(out encBuf), "读取编码 buffer");
+                IntPtr ep; uint emax, ecur;
+                encBuf.Lock(out ep, out emax, out ecur);
+                outData = new byte[ecur];
+                Marshal.Copy(ep, outData, 0, (int)ecur);
+                encBuf.Unlock();
+                Marshal.ReleaseComObject(encBuf);
+
+                isKeyframe = Protocol.IsH264Keyframe(outData, outData.Length);
+                _frameIndex++;
+                return outData.Length > 0;
+            }
+            catch
+            {
+                outData = null;
+                return false;
+            }
+        }
+
+        /// <summary>32bpp BGRA 位图转 NV12（BT.601）。用托管数组处理，避免 unsafe 编译开关。</summary>
+        private static byte[] RgbToNv12(Bitmap bmp)
+        {
+            int w = bmp.Width - bmp.Width % 2;
+            int h = bmp.Height - bmp.Height % 2;
+            byte[] nv12 = new byte[w * h * 3 / 2];
+            Rectangle rect = new Rectangle(0, 0, w, h);
+            BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                byte[] src = new byte[data.Stride * h];
+                Marshal.Copy(data.Scan0, src, 0, src.Length);
+                int yPlane = w * h;
+                int uvIndex = yPlane;
+                int stride = data.Stride;
+                for (int y = 0; y < h; y += 2)
+                {
+                    for (int x = 0; x < w; x += 2)
+                    {
+                        int b0 = y * stride + x * 4;
+                        int b1 = (y + 1) * stride + x * 4;
+                        int r = (src[b0 + 2] + src[b0 + 6] + src[b1 + 2] + src[b1 + 6]) >> 2;
+                        int g = (src[b0 + 1] + src[b0 + 5] + src[b1 + 1] + src[b1 + 5]) >> 2;
+                        int b = (src[b0] + src[b0 + 4] + src[b1] + src[b1 + 4]) >> 2;
+                        int Y0 = (77 * src[b0 + 2] + 150 * src[b0 + 1] + 29 * src[b0] + 128) >> 8;
+                        int Y1 = (77 * src[b0 + 6] + 150 * src[b0 + 5] + 29 * src[b0 + 4] + 128) >> 8;
+                        int Y2 = (77 * src[b1 + 2] + 150 * src[b1 + 1] + 29 * src[b1] + 128) >> 8;
+                        int Y3 = (77 * src[b1 + 6] + 150 * src[b1 + 5] + 29 * src[b1 + 4] + 128) >> 8;
+                        nv12[y * w + x] = (byte)Y0;
+                        nv12[y * w + x + 1] = (byte)Y1;
+                        nv12[(y + 1) * w + x] = (byte)Y2;
+                        nv12[(y + 1) * w + x + 1] = (byte)Y3;
+                        nv12[uvIndex++] = (byte)Math.Max(0, Math.Min(255, ((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128));
+                        nv12[uvIndex++] = (byte)Math.Max(0, Math.Min(255, ((128 * r - 107 * g - 21 * b + 128) >> 8) + 128));
+                    }
+                }
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+            return nv12;
+        }
+
+        public void Dispose()
+        {
+            if (_outBuffer != null) { Marshal.ReleaseComObject(_outBuffer); _outBuffer = null; }
+            if (_outSample != null) { Marshal.ReleaseComObject(_outSample); _outSample = null; }
+            if (_inType != null) { Marshal.ReleaseComObject(_inType); _inType = null; }
+            if (_outType != null) { Marshal.ReleaseComObject(_outType); _outType = null; }
+            if (_mft != null) { Marshal.ReleaseComObject(_mft); _mft = null; }
+            if (_coInited) { MF.CoUninitialize(); _coInited = false; }
+        }
+    }
+}

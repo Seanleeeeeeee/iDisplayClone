@@ -1,0 +1,53 @@
+# Codemagic 云构建配置（macOS 构建机）
+# 用途：在 Windows 上开发，把代码推到 Git 仓库后，由 Codemagic 的 macOS runner 产出 .ipa。
+# 使用步骤见 README「云构建出 IPA」一节。
+workflows:
+  idisplay-flutter-ios:
+    name: iDisplayClone Flutter iOS
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      xcode: latest
+      vars:
+        BUNDLE_ID: com.idisplayclone.receiver
+      signing:
+        # 在 Codemagic 项目设置里上传：
+        #   1) Distribution/Development 证书 (.p12)
+        #   2) 对应 Provisioning Profile (.mobileprovision)
+        # 然后在 Codemagic UI 的 Environment variables 里设置：
+        #   TEAM_ID, CERTIFICATE_PASSWORD, KEYCHAIN_PASSWORD
+        certs:
+          distribution_certificate: $P12_CERT
+          distribution_certificate_password: $CERTIFICATE_PASSWORD
+          provisioning_profile: $PROVISIONING_PROFILE
+    scripts:
+      - name: 拉取依赖
+        script: cd flutter_receiver && flutter pub get
+      - name: 静态分析
+        script: cd flutter_receiver && flutter analyze
+      - name: 构建 IPA
+        script: |
+          cd flutter_receiver
+          cat > /tmp/exportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>development</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>uploadSymbols</key><false/>
+            <key>compileBitcode</key><false/>
+          </dict></plist>
+          EOF
+          flutter build ipa --release \
+            --bundle-id "$BUNDLE_ID" \
+            --export-options-plist /tmp/exportOptions.plist
+    artifacts:
+      - flutter_receiver/build/ios/ipa/*.ipa
+    publishing:
+      email:
+        recipients:
+          - $NOTIFY_EMAIL
+        notify:
+          success: true
+          failure: true

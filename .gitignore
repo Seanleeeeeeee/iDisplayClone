@@ -1,0 +1,89 @@
+# ============================================================
+# iDisplayClone .gitignore
+# 覆盖 Flutter / Xcode / MSBuild / Python / 签名密钥
+# ============================================================
+
+# ---------- 签名与凭据（绝不入库） ----------
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keystore
+*.jks
+*.pem
+*.key
+AuthKey_*.p8
+# 含 teamID，运行时动态生成，不入库
+exportOptions.plist
+# 若含签名配置，按需手动加入
+**/ios/*.xcconfig
+
+# ---------- Flutter / Dart ----------
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+*.log
+flutter_*.log
+.dart_tool/
+
+# ---------- Xcode / iOS ----------
+DerivedData/
+*.xcuserstate
+*.xcuserdatad/
+xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM/
+Pods/
+Carthage/Build/
+*.xcodeproj/*.xcworkspace/xcuserdata
+
+# ---------- Windows / MSBuild / .NET ----------
+bin/
+obj/
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.pdb
+*.cache
+*.apidb
+*.tlog
+*.lastbuildstate
+*.exe.config
+# 注意：编译产物 *.exe 默认不入库（体积大且平台相关）；
+# 如需分发可在 release 流程单独上传，不要 commit 到这里。
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---------- IDE / 编辑器 ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ---------- 操作系统 ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# ---------- 临时与备份 ----------
+*.tmp
+*.bak
+*.orig
+*.rej
