@@ -27,6 +27,9 @@
     uint32_t _controlFrameId;
     int _audioRate;
     int _audioChannels;
+    BOOL _closedByServer;
+    NSString *_serverMode;
+    BOOL _adaptive;
 }
 @end
 
@@ -38,9 +41,10 @@
         _sock = -1;
         _autoReconnect = YES;
         _sendLock = [[NSLock alloc] init];
-        _retryDelay = 1;
-        _audioRate = 16000;
-        _audioChannels = 1;
+    _retryDelay = 1;
+    _audioRate = 16000;
+    _audioChannels = 1;
+    _closedByServer = NO;
     }
     return self;
 }
@@ -48,6 +52,8 @@
 - (BOOL)connected { return _connected; }
 - (int)audioRate { return _audioRate; }
 - (int)audioChannels { return _audioChannels; }
+- (NSString *)serverMode { return _serverMode; }
+- (BOOL)adaptive { return _adaptive; }
 
 #pragma mark - 连接生命周期
 
@@ -59,6 +65,7 @@
     _os = [os copy];
     _retryDelay = 1;
     _controlFrameId = 0;
+    _closedByServer = NO;
     _running = YES;
     [self emitStatus:[NSString stringWithFormat:@"正在连接 %@", ip]];
     [self performSelectorInBackground:@selector(connectionLoop) withObject:nil];
@@ -88,7 +95,7 @@
             [self stopHeartbeat];
             [self closeSocket];
 
-            if (!_running) break;
+            if (!_running || _closedByServer) break;
             [self emitDisconnect:@"连接已断开"];
             if (!_autoReconnect) break;
             [self sleepWithBackoff];
@@ -193,6 +200,8 @@
         BOOL audio = msg[@"audio"] ? [msg[@"audio"] boolValue] : NO;
         if (msg[@"audioRate"]) _audioRate = [msg[@"audioRate"] intValue];
         if (msg[@"audioCh"]) _audioChannels = [msg[@"audioCh"] intValue];
+        _serverMode = msg[@"mode"] ?: @"仅主屏幕";
+        _adaptive = msg[@"adaptive"] ? [msg[@"adaptive"] boolValue] : NO;
         [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d%@", codec, w, h, audio ? @" · 声音" : @""]];
         if ([self.delegate respondsToSelector:@selector(streamClient:didConnectWithCodec:width:height:audio:)])
             [self.delegate streamClient:self didConnectWithCodec:codec width:w height:h audio:audio];
@@ -202,8 +211,11 @@
     } else if ([cmd isEqualToString:@"pong"]) {
         _lastPong = [NSDate date];
     } else if ([cmd isEqualToString:@"bye"]) {
-        [self emitStatus:[NSString stringWithFormat:@"对端断开: %@", msg[@"reason"] ?: @""]];
+        [self emitStatus:@"对端已停止投屏"];
+        _closedByServer = YES;
         _running = NO;
+        if ([self.delegate respondsToSelector:@selector(streamClientDidCloseByServer:)])
+            [self.delegate streamClientDidCloseByServer:self];
     }
 }
 

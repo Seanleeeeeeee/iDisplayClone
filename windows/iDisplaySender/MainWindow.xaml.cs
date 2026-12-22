@@ -5,13 +5,16 @@ using System.Net;
 using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace iDisplaySender
 {
     public partial class MainWindow : Window
     {
         private readonly AppSettings _settings;
+        private readonly ObservableCollection<PeerDevice> _allDevices = new ObservableCollection<PeerDevice>();
         private readonly ObservableCollection<PeerDevice> _devices = new ObservableCollection<PeerDevice>();
         private readonly object _devicesLock = new object();
         private DeviceDiscovery _discovery;
@@ -19,6 +22,7 @@ namespace iDisplaySender
         private DispatcherTimer _deviceSweepTimer;
         private string _manualIp = "";
         private bool _initialized; // InitializeComponent 期间屏蔽设置事件，避免 _settings 未就绪时空引用
+        private bool _waitingForDevice;
 
         public MainWindow()
         {
@@ -27,6 +31,7 @@ namespace iDisplaySender
             DeviceNameBox.Text = _settings.DeviceName;
             DeviceList.ItemsSource = _devices;
             LoadSettingsToUi();
+            ApplyTheme();
             _initialized = true;
 
             _server = new StreamServer(_settings);
@@ -38,18 +43,22 @@ namespace iDisplaySender
 
             _discovery = new DeviceDiscovery(_settings, Environment.OSVersion.VersionString);
             _discovery.OnLog += OnLog;
+            _discovery.OnPeerFound += OnPeerFound;
             _discovery.Start();
 
             _deviceSweepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _deviceSweepTimer.Tick += DeviceSweep;
             _deviceSweepTimer.Start();
-            OnLog("服务已启动，等待 iPad 接收端...");
+            OnLog("服务已启动，等待 iPhone/iPad 接收端...");
         }
 
+        // ---------- 外观主题 ----------
         private void LoadSettingsToUi()
         {
+            ThemeCombo.SelectedIndex = ThemeIndex(_settings.Theme);
             CodecCombo.SelectedIndex = (int)_settings.Codec;
             QualityCombo.SelectedIndex = (int)_settings.Quality;
+            FpsCombo.SelectedIndex = FpsIndex(_settings.Fps);
             CursorCheck.IsChecked = _settings.ShowCursor;
             AllowInputCheck.IsChecked = _settings.AllowInput;
             ReconnectCheck.IsChecked = _settings.AutoReconnect;
@@ -72,41 +81,149 @@ namespace iDisplaySender
 
             RefreshCaptureTargets();
             UpdateCaptureInfo();
+            UpdateAdaptiveBadge();
             UpdateAudioInfo();
         }
 
-        // ---------- 设备列表 ----------
+        private static int ThemeIndex(ThemeMode mode)
+        {
+            switch (mode)
+            {
+                case ThemeMode.Light: return 0;
+                case ThemeMode.Dark: return 1;
+                default: return 2;
+            }
+        }
+
+        private void ThemeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized || _settings == null) return;
+            switch (ThemeCombo.SelectedIndex)
+            {
+                case 0: _settings.Theme = ThemeMode.Light; break;
+                case 1: _settings.Theme = ThemeMode.Dark; break;
+                default: _settings.Theme = ThemeMode.System; break;
+            }
+            _settings.Save();
+            ApplyTheme();
+        }
+
+        private void ApplyTheme()
+        {
+            bool light = _settings.Theme == ThemeMode.Light;
+            if (_settings.Theme == ThemeMode.System)
+            {
+                try
+                {
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                    {
+                        object v = key != null ? key.GetValue("AppsUseLightTheme") : null;
+                        light = v != null && Convert.ToInt32(v) != 0;
+                    }
+                }
+                catch { light = false; }
+            }
+            SetBrush("BgBrush", light ? 0xFFF5F5F7 : 0xFF1E1F22);
+            SetBrush("PanelBrush", light ? 0xFFFFFFFF : 0xFF2B2D31);
+            SetBrush("CardBrush", light ? 0xFFF2F2F7 : 0xFF232428);
+            SetBrush("PreviewBrush", light ? 0xFFECECF1 : 0xFF17181A);
+            SetBrush("ButtonBrush", light ? 0xFFE5E5EA : 0xFF3A3C42);
+            SetBrush("InputBrush", light ? 0xFFFFFFFF : 0xFF1E1F22);
+            SetBrush("DividerBrush", light ? 0xFFD1D1D6 : 0xFF3A3C42);
+            SetBrush("AccentBrush", light ? 0xFF007AFF : 0xFF0A84FF);
+            SetBrush("TextBrush", light ? 0xFF1C1C1E : 0xFFF2F2F7);
+            SetBrush("MutedBrush", light ? 0xFF6E6E73 : 0xFF98989F);
+            SetBrush("IdleBrush", 0xFF8E8E93);
+            SetBrush("OkBrush", light ? 0xFF28A745 : 0xFF30D158);
+            SetBrush("ErrBrush", light ? 0xFFFF3B30 : 0xFFFF453A);
+
+            if (_initialized && ConnectButton != null && _waitingForDevice)
+            {
+                ConnectButton.Background = Application.Current.Resources[_waitingForDevice ? "ButtonBrush" : "AccentBrush"] as Brush;
+            }
+        }
+
+        private static void SetBrush(string key, uint argb)
+        {
+            Color c = Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
+            SolidColorBrush old = Application.Current.Resources[key] as SolidColorBrush;
+            if (old != null && old.Color == c) return;
+            Application.Current.Resources[key] = new SolidColorBrush(c);
+        }
+
+        // ---------- 设备列表（按当前模式实时过滤） ----------
         private void DeviceSweep(object sender, EventArgs e)
         {
             DateTime now = DateTime.UtcNow;
             lock (_devicesLock)
             {
-                for (int i = _devices.Count - 1; i >= 0; i--)
+                for (int i = _allDevices.Count - 1; i >= 0; i--)
                 {
-                    if (!_devices[i].IsManual && (now - _devices[i].LastSeen).TotalSeconds > 9)
-                        _devices.RemoveAt(i);
+                    if (!_allDevices[i].IsManual && (now - _allDevices[i].LastSeen).TotalSeconds > 9)
+                        _allDevices.RemoveAt(i);
                 }
             }
-            if (!string.IsNullOrEmpty(_manualIp) && !ContainsIp(_manualIp))
+            if (!string.IsNullOrEmpty(_manualIp) && !ContainsIp(_allDevices, _manualIp))
             {
-                _devices.Add(new PeerDevice { Name = "手动设备", Ip = _manualIp, Os = "手动添加", IsManual = true, LastSeen = now });
+                _allDevices.Add(new PeerDevice
+                {
+                    Name = "手动设备",
+                    Ip = _manualIp,
+                    Os = "手动添加",
+                    Source = _settings.ConnectMode == ConnectionMode.WiredDirect ? "有线" : "手动",
+                    IsManual = true,
+                    LastSeen = now
+                });
             }
+            Dispatcher.Invoke(() => RefreshVisibleDevices());
         }
 
-        private bool ContainsIp(string ip)
-        {
-            foreach (PeerDevice d in _devices) if (d.Ip == ip) return true;
-            return false;
-        }
-
-        /// <summary>供发现层回调注入设备。</summary>
-        public void AddDiscoveredDevice(string name, string ip, string os, string[] codecs)
+        private void OnPeerFound(string name, string ip, string os, string mode)
         {
             Dispatcher.Invoke(() =>
             {
-                if (ContainsIp(ip)) return;
-                _devices.Add(new PeerDevice { Name = name, Ip = ip, Os = os, Codecs = codecs, LastSeen = DateTime.UtcNow });
+                if (ContainsIp(_allDevices, ip)) return;
+                bool isWired = string.Equals(mode, "wired", StringComparison.OrdinalIgnoreCase);
+                _allDevices.Add(new PeerDevice
+                {
+                    Name = string.IsNullOrEmpty(name) ? "iPhone/iPad" : name,
+                    Ip = ip,
+                    Os = string.IsNullOrEmpty(os) ? "iOS/iPadOS" : ("iOS " + os),
+                    Source = isWired ? "有线" : "无线",
+                    LastSeen = DateTime.UtcNow
+                });
+                RefreshVisibleDevices();
             });
+        }
+
+        private void RefreshVisibleDevices()
+        {
+            bool wired = _settings != null && _settings.ConnectMode == ConnectionMode.WiredDirect;
+            lock (_devicesLock)
+            {
+                List<PeerDevice> visible = new List<PeerDevice>();
+                foreach (PeerDevice d in _allDevices)
+                {
+                    bool match;
+                    if (d.IsManual)
+                        match = true;
+                    else if (wired)
+                        match = d.Source == "有线" || d.Source == "USB";
+                    else
+                        match = d.Source != "有线" && d.Source != "USB";
+                    if (match) visible.Add(d);
+                }
+                _devices.Clear();
+                foreach (PeerDevice d in visible) _devices.Add(d);
+            }
+            NoDevicesText.Visibility = _devices.Count == 0 ? Visibility.Visible :Visibility.Collapsed;
+        }
+
+        private static bool ContainsIp(ObservableCollection<PeerDevice> list, string ip)
+        {
+            foreach (PeerDevice d in list) if (d.Ip == ip) return true;
+            return false;
         }
 
         private void DeviceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -122,7 +239,8 @@ namespace iDisplaySender
             _manualIp = ip;
             _settings.LastTargetIp = ip;
             _settings.Save();
-            OnLog("已添加手动目标: " + ip + "（iPad 端需连接本机 IP）");
+            OnLog("已添加手动目标: " + ip + "（设备端需连接本机 IP）");
+            RefreshVisibleDevices();
         }
 
         private static bool IsValidIp(string ip)
@@ -131,13 +249,13 @@ namespace iDisplaySender
             return IPAddress.TryParse(ip, out addr) && addr.AddressFamily == AddressFamily.InterNetwork;
         }
 
-        // ---------- 连接模式（无线发现 / 有线直连） ----------
+        // ---------- 连接模式（无线 / 有线） ----------
         private void ConnMode_Click(object sender, RoutedEventArgs e)
         {
             if (!_initialized) return;
-            ApplyConnectModeUi();
             _settings.ConnectMode = WiredRadio.IsChecked == true ? ConnectionMode.WiredDirect : ConnectionMode.AutoDiscover;
             _settings.Save();
+            ApplyConnectModeUi();
             OnLog(_settings.ConnectMode == ConnectionMode.WiredDirect
                 ? "有线连接模式：用 USB 数据线连接设备，在设备端选「有线连接」填本机 IP"
                 : "无线连接模式：同一局域网自动发现，或在设备端输入本机 IP");
@@ -149,6 +267,8 @@ namespace iDisplaySender
             WiredPanel.Visibility = wired ? Visibility.Visible : Visibility.Collapsed;
             DeviceList.Visibility = wired ? Visibility.Collapsed : Visibility.Visible;
             AvailableDevicesTitle.Visibility = wired ? Visibility.Collapsed : Visibility.Visible;
+            AvailableDevicesTitle.Text = wired ? "可用设备（有线 · USB）" : "可用设备（无线 · 局域网）";
+            RefreshVisibleDevices();
         }
 
         private static List<string> LocalIpAddresses()
@@ -171,16 +291,32 @@ namespace iDisplaySender
             _settings.Save();
         }
 
-        // ---------- 连接控制 ----------
+        // ---------- 等待设备连接（可取消） ----------
         private void Connect_Click(object sender, RoutedEventArgs e)
         {
-            OnLog("等待设备连接本机 TCP 端口 " + _settings.TcpPort +
-                  "；请在 iPhone/iPad 接收端选择本机（IP: " + (_settings.BindIp ?? LocalIpAddresses()[0]) + "）");
+            if (_waitingForDevice)
+            {
+                _waitingForDevice = false;
+                ConnectButton.Content = "等待设备连接";
+                ConnectButton.Background = Application.Current.Resources["AccentBrush"] as Brush;
+                ConnectButton.Foreground = Brushes.White;
+                OnLog("已取消等待；服务仍在后台监听，设备随时可连接");
+            }
+            else
+            {
+                _waitingForDevice = true;
+                ConnectButton.Content = "取消等待";
+                ConnectButton.Background = Application.Current.Resources["ButtonBrush"] as Brush;
+                ConnectButton.Foreground = Application.Current.Resources["TextBrush"] as Brush;
+                OnLog("等待设备连接本机 TCP 端口 " + _settings.TcpPort +
+                      "；请在 iPhone/iPad 接收端选择本机（IP: " + (_settings.BindIp ?? LocalIpAddresses()[0]) + "）");
+            }
         }
 
         private void Disconnect_Click(object sender, RoutedEventArgs e)
         {
             _server.Disconnect();
+            OnLog("已手动断开投屏，接收端将返回主界面");
         }
 
         // ---------- 投屏源 ----------
@@ -214,7 +350,18 @@ namespace iDisplaySender
             {
                 List<ScreenCapturer.WindowItem> wins = ScreenCapturer.ListWindows();
                 foreach (ScreenCapturer.WindowItem w in wins) CaptureTargetCombo.Items.Add(w.Title);
-                CaptureTargetLabel.Text = "选择窗口（" + wins.Count + " 个）";
+                CaptureTargetLabel.Text = "选择窗口（共 " + wins.Count + " 个已打开窗口）";
+                if (!string.IsNullOrEmpty(_settings.TargetTitle))
+                {
+                    for (int i = 0; i < CaptureTargetCombo.Items.Count; i++)
+                        if ((string)CaptureTargetCombo.Items[i] == _settings.TargetTitle)
+                        {
+                            CaptureTargetCombo.SelectedIndex = i;
+                            break;
+                        }
+                }
+                if (CaptureTargetCombo.SelectedIndex < 0 && CaptureTargetCombo.Items.Count > 0)
+                    CaptureTargetCombo.SelectedIndex = 0;
             }
             else
             {
@@ -222,45 +369,86 @@ namespace iDisplaySender
                 foreach (string s in screens)
                     if (s.StartsWith("扩展屏")) CaptureTargetCombo.Items.Add(s);
                 CaptureTargetLabel.Text = "选择扩展屏（" + CaptureTargetCombo.Items.Count + " 个）";
+                if (CaptureTargetCombo.Items.Count > 0)
+                    CaptureTargetCombo.SelectedIndex = Math.Min(_settings.CaptureIndex, CaptureTargetCombo.Items.Count - 1);
             }
-            if (CaptureTargetCombo.Items.Count > 0)
-                CaptureTargetCombo.SelectedIndex = Math.Min(_settings.CaptureIndex, CaptureTargetCombo.Items.Count - 1);
         }
 
         private void CaptureTargetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!_initialized || _settings == null) return;
-            if (CaptureTargetCombo.SelectedIndex >= 0)
+            if (_settings.CaptureSource == CaptureMode.Window)
+            {
+                _settings.TargetTitle = CaptureTargetCombo.SelectedItem as string ?? "";
+            }
+            else if (CaptureTargetCombo.SelectedIndex >= 0)
             {
                 _settings.CaptureIndex = CaptureTargetCombo.SelectedIndex;
-                _settings.Save();
-                UpdateCaptureInfo();
             }
+            _settings.Save();
+            UpdateCaptureInfo();
         }
 
         private void UpdateCaptureInfo()
         {
             if (CaptureInfo == null) return;
-            string name;
+            string name, desc;
             switch (_settings.CaptureSource)
             {
-                case CaptureMode.PrimaryScreen: name = "仅主屏幕"; break;
-                case CaptureMode.ExtendedScreen: name = "扩展屏 #" + (_settings.CaptureIndex + 1); break;
-                case CaptureMode.Window: name = "窗口 #" + (_settings.CaptureIndex + 1); break;
-                case CaptureMode.ViewOnly: name = "仅投屏（整个桌面）"; break;
-                default: name = "仅主屏幕"; break;
+                case CaptureMode.PrimaryScreen:
+                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕"; break;
+                case CaptureMode.ExtendedScreen:
+                    name = "仅扩展屏 #" + (_settings.CaptureIndex + 1); desc = "仅投屏选定的扩展屏幕"; break;
+                case CaptureMode.Window:
+                    name = string.IsNullOrEmpty(_settings.TargetTitle) ? "窗口" : ("窗口: " + _settings.TargetTitle);
+                    desc = "仅投屏选定的已打开窗口"; break;
+                case CaptureMode.ViewOnly:
+                    name = "仅投屏"; desc = "开始投屏后主屏熄屏，仅在接收端显示"; break;
+                default:
+                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕"; break;
             }
             CaptureInfo.Text = "投屏源: " + name + "（下次连接生效）";
+            CaptureDescText.Text = desc;
+            ModeBadgeText.Text = name.Length > 12 ? name.Substring(0, 12) + "…" : name;
         }
 
-        // ---------- 设置 ----------
+        // ---------- 画质 / 帧率 / 更多设置 ----------
+        private static int FpsIndex(int fps)
+        {
+            if (fps <= 0) return 1;
+            switch (fps) { case 15: return 2; case 20: return 3; case 24: return 4; case 60: return 5; default: return 0; }
+        }
+        private static int FpsFromIndex(int idx)
+        {
+            switch (idx) { case 1: return 0; case 2: return 15; case 3: return 20; case 4: return 24; case 5: return 60; default: return 30; }
+        }
+
         private void QualityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!_initialized || _settings == null) return;
             if (QualityCombo.SelectedIndex < 0) return;
             _settings.ApplyPreset((QualityPreset)QualityCombo.SelectedIndex);
             _settings.Save();
-            if (_server.IsConnected) OnLog("画质变更将在下次连接/切换后生效");
+            UpdateAdaptiveBadge();
+            if (_server != null && _server.IsConnected) OnLog("画质变更将在下次连接/切换后生效");
+        }
+
+        private void FpsCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized || _settings == null) return;
+            if (FpsCombo.SelectedIndex < 0) return;
+            _settings.Fps = FpsFromIndex(FpsCombo.SelectedIndex);
+            _settings.Save();
+            UpdateAdaptiveBadge();
+        }
+
+        private void UpdateAdaptiveBadge()
+        {
+            if (AdaptiveBadgeText == null) return;
+            bool adaptive = _settings.AdaptiveQuality;
+            AdaptiveBadgeText.Text = adaptive ? "网络自适应" : "固定画质";
+            RunFpsText.Text = adaptive ? "自适应 · 基准 " + (_settings.Fps > 0 ? _settings.Fps : 30) + " fps"
+                                       : (_settings.Fps > 0 ? _settings.Fps + " fps" : "自适应");
         }
 
         private void CodecCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -301,21 +489,24 @@ namespace iDisplaySender
                 switch (state)
                 {
                     case "connected":
-                        StatusDot.Fill = System.Windows.Media.Brushes.LimeGreen;
-                        StatusText.Text = "已连接 - 正在投屏";
+                        StatusDot.Fill = Application.Current.Resources["OkBrush"] as Brush;
+                        StatusText.Text = "投屏运行中";
                         DisconnectButton.IsEnabled = true;
-                        HintText.Text = "投屏中，可在设备上全屏观看";
+                        HintText.Text = _settings.CaptureSource == CaptureMode.ViewOnly
+                            ? "主屏已熄屏，仅在接收端显示投屏；断开后自动恢复主屏"
+                            : "投屏中，可在 iPhone/iPad 上全屏观看与控制";
                         break;
                     case "listening":
-                        StatusDot.Fill = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x8E, 0x8E, 0x93));
-                        StatusText.Text = "正在等待设备连接...";
+                        StatusDot.Fill = Application.Current.Resources["IdleBrush"] as Brush;
+                        StatusText.Text = "等待设备连接";
                         DisconnectButton.IsEnabled = false;
                         ResolutionText.Text = "-- x --";
-                        CodecInfo.Text = "编码: --";
+                        RunCodecText.Text = "编码: --";
+                        RunFpsText.Text = "自适应 · 基准 " + (_settings.Fps > 0 ? _settings.Fps : 30) + " fps";
                         HintText.Text = "在 iPhone/iPad 打开接收端，等待发现本机后连接";
                         break;
                     case "error":
-                        StatusDot.Fill = System.Windows.Media.Brushes.OrangeRed;
+                        StatusDot.Fill = Application.Current.Resources["ErrBrush"] as Brush;
                         StatusText.Text = "服务异常 - 请检查端口占用";
                         break;
                 }
@@ -327,7 +518,7 @@ namespace iDisplaySender
             Dispatcher.Invoke(() =>
             {
                 ResolutionText.Text = width + " x " + height;
-                CodecInfo.Text = "编码: " + codec;
+                RunCodecText.Text = "编码: " + codec;
             });
         }
 
@@ -336,7 +527,11 @@ namespace iDisplaySender
             Dispatcher.Invoke(() =>
             {
                 StatsText.Text = "FPS: " + fps + "    码率: " + kbps + " kbps";
-                if (fps > 0) HintText.Text = "投屏中 - " + fps + " FPS / " + kbps + " kbps";
+                if (fps > 0)
+                {
+                    RunFpsText.Text = (_settings.AdaptiveQuality ? "自适应 · 当前 " : "") + fps + " fps";
+                    HintText.Text = "投屏中 · " + fps + " FPS / " + kbps + " kbps";
+                }
             });
         }
 

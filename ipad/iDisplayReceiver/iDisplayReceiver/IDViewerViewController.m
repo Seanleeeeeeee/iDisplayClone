@@ -17,6 +17,8 @@
     IDVideoView *_videoView;
     IDAudioPlayer *_audioPlayer;
     UILabel *_statusLabel;
+    UILabel *_infoLabel;
+    UIView *_statusDot;
     UIView *_topBar;
     UIButton *_disconnectBtn;
     BOOL _controlEnabled;   // 触摸回传开关
@@ -46,22 +48,36 @@
     _videoView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_videoView];
 
-    // 顶部状态栏（半透明，可点击切换显隐）
-    _topBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, 56)];
-    _topBar.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.75];
+    // 顶部运行指示栏（与 Windows 端一致的深色卡片风格）
+    _topBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, 76)];
+    _topBar.backgroundColor = [UIColor colorWithWhite:0.11 alpha:0.88];
     _topBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [self.view addSubview:_topBar];
 
-    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 8, self.view.frame.size.width - 130, 40)];
-    _statusLabel.text = @"正在连接…";
+    _statusDot = [[UIView alloc] initWithFrame:CGRectMake(16, 18, 10, 10)];
+    _statusDot.backgroundColor = [UIColor colorWithWhite:0.56 alpha:1.0];
+    _statusDot.layer.cornerRadius = 5;
+    [_topBar addSubview:_statusDot];
+
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(34, 10, self.view.frame.size.width - 130, 26)];
+    _statusLabel.text = @"等待设备连接";
     _statusLabel.textColor = [UIColor whiteColor];
-    _statusLabel.font = [UIFont systemFontOfSize:14];
+    _statusLabel.font = [UIFont boldSystemFontOfSize:14];
     _statusLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [_topBar addSubview:_statusLabel];
+
+    _infoLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 44, self.view.frame.size.width - 32, 22)];
+    _infoLabel.text = @"-- x --  ·  编码: --";
+    _infoLabel.textColor = [UIColor colorWithRed:0.25 green:0.62 blue:1.0 alpha:1.0];
+    _infoLabel.font = [UIFont systemFontOfSize:12];
+    _infoLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [_topBar addSubview:_infoLabel];
 
     _disconnectBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     _disconnectBtn.frame = CGRectMake(self.view.frame.size.width - 100, 12, 84, 32);
     [_disconnectBtn setTitle:@"断开" forState:UIControlStateNormal];
+    [_disconnectBtn setTitleColor:[UIColor colorWithRed:0.25 green:0.62 blue:1.0 alpha:1.0]
+                         forState:UIControlStateNormal];
     [_disconnectBtn addTarget:self action:@selector(disconnect:) forControlEvents:UIControlEventTouchUpInside];
     [_topBar addSubview:_disconnectBtn];
 
@@ -202,6 +218,8 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 #pragma mark - 按钮
 
 - (void)disconnect:(id)sender {
+    [_client sendControl:@{ @"cmd": @"bye", @"reason": @"receiver_closed" }];
+    _client.autoReconnect = NO;
     [_client disconnect];
     [self.navigationController popViewControllerAnimated:YES];
 }
@@ -217,7 +235,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 }
 
 - (void)streamClient:(id)client didConnectWithCodec:(NSString *)codec width:(int)w height:(int)h audio:(BOOL)audio {
-    [self updateStatus:[NSString stringWithFormat:@"已连接 · %@ · %dx%d · 触摸控制已开启%@", codec, w, h, audio ? @" · 声音开" : @""]];
+    NSString *mode = _client.serverMode.length ? _client.serverMode : @"仅主屏幕";
+    NSString *adaptive = _client.adaptive ? @" · 网络自适应" : @"";
+    [self updateStatus:[NSString stringWithFormat:@"投屏运行中 · %@%@", mode, audio ? @" · 声音开" : @""]];
+    [self updateInfo:[NSString stringWithFormat:@"%dx%d · %@%@ · %@",
+                      w, h, codec, adaptive, audio ? @"声音开" : @"静音"]];
+    [self setDotColor:[UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0]];
     [_client sendTouchX:0.5 y:0.5 action:@"move" dx:0 dy:0]; // 触发一次光标同步
 
     if (audio) {
@@ -234,10 +257,23 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 }
 
 - (void)streamClientDidDisconnect:(id)client reason:(NSString *)reason {
-    [self updateStatus:[NSString stringWithFormat:@"断开: %@（自动重连中）", reason ?: @""]];
+    [self updateStatus:[NSString stringWithFormat:@"连接断开: %@（自动重连中）", reason ?: @""]];
+    [self updateInfo:@"-- x --  ·  编码: --"];
+    [self setDotColor:[UIColor colorWithWhite:0.56 alpha:1.0]];
     [_videoView clear];
     [_decoder reset];
     [_audioPlayer stop];
+}
+
+/// Windows 端用户点击「断开投屏」：停止重连并返回设备主界面
+- (void)streamClientDidCloseByServer:(id)client {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_client.autoReconnect = NO;
+        [self->_client disconnect];
+        [self->_decoder invalidate];
+        [self->_audioPlayer stop];
+        [self.navigationController popViewControllerAnimated:YES];
+    });
 }
 
 - (void)streamClient:(id)client status:(NSString *)status {
@@ -247,6 +283,18 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 - (void)updateStatus:(NSString *)text {
     dispatch_async(dispatch_get_main_queue(), ^{
         self->_statusLabel.text = text;
+    });
+}
+
+- (void)updateInfo:(NSString *)text {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_infoLabel.text = text;
+    });
+}
+
+- (void)setDotColor:(UIColor *)color {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_statusDot.backgroundColor = color;
     });
 }
 

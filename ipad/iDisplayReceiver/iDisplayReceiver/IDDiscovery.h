@@ -26,10 +26,15 @@
 @interface IDDiscovery : NSObject
 
 @property (nonatomic, weak) id<IDDiscoveryDelegate> delegate;
+/// 当前连接模式：@"wireless" / @"wired"；用于向 Windows 端广播自身以便实时显示可用设备
+@property (nonatomic, copy) NSString *broadcastMode;
 
-/// 开始监听 Windows 广播 beacon 并周期性发送 probe
+/// 开始监听 Windows 广播 beacon 并周期性发送 probe / peer
 - (void)start;
 - (void)stop;
+
+/// 立即广播一次自身状态（切换连接模式后调用）
+- (void)sendPeerBeacon;
 
 /// 手动添加主机（广播被隔离或跨网段直连时使用）
 - (void)addManualHostWithIP:(NSString *)ip port:(int)port name:(NSString *)name;

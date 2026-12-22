@@ -11,6 +11,8 @@ namespace iDisplaySender
         public string[] Codecs { get; set; }
         public DateTime LastSeen { get; set; }
         public bool IsManual { get; set; }
+        /// <summary>设备来源：lan(局域网无线) / usb(有线USB) / manual(手动IP)。</summary>
+        public string Source { get; set; }
 
         public override string ToString()
         {

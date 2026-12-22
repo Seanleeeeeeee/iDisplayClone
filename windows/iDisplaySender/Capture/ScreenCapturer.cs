@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -9,7 +10,7 @@ using System.Windows.Forms;
 namespace iDisplaySender
 {
     /// <summary>
-    /// 屏幕/窗口采集：支持主屏、扩展屏、指定窗口、整个虚拟桌面（仅投屏）。
+    /// 屏幕/窗口采集：支持主屏、扩展屏、所有已打开窗口、整个虚拟桌面（仅投屏）。
     /// 兼容 Win7/8/10/11 与多显示器；窗口用 PrintWindow，失败自动回退到屏幕区域抓取。
     /// </summary>
     internal class ScreenCapturer
@@ -17,18 +18,20 @@ namespace iDisplaySender
         private readonly bool _showCursor;
         private readonly CaptureMode _mode;
         private readonly int _index;
+        private readonly string _targetTitle;
         private Rectangle _region;          // 当前采集区域（虚拟屏幕坐标系）
         private IntPtr _windowHandle = IntPtr.Zero;
 
         public ScreenCapturer(bool showCursor)
-            : this(CaptureMode.PrimaryScreen, 0, showCursor)
+            : this(CaptureMode.PrimaryScreen, 0, "", showCursor)
         {
         }
 
-        public ScreenCapturer(CaptureMode mode, int index, bool showCursor)
+        public ScreenCapturer(CaptureMode mode, int index, string targetTitle, bool showCursor)
         {
             _mode = mode;
             _index = index;
+            _targetTitle = targetTitle ?? "";
             _showCursor = showCursor;
             RefreshBounds();
         }
@@ -66,6 +69,7 @@ namespace iDisplaySender
         [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint nFlags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         #endregion
 
         private const int CURSOR_SHOWING = 0x00000001;
@@ -87,13 +91,17 @@ namespace iDisplaySender
             public override string ToString() { return Title; }
         }
 
-        /// <summary>枚举当前可见的顶层窗口（排除自身程序、隐藏窗、无标题窗）。</summary>
+        /// <summary>枚举所有已打开的可见顶层窗口（排除自身程序、隐藏窗、无标题窗）。</summary>
         public static List<WindowItem> ListWindows()
         {
             List<WindowItem> list = new List<WindowItem>();
+            uint selfPid = (uint)Process.GetCurrentProcess().Id;
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
                 if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == selfPid) return true;
                 int len = GetWindowTextLength(hWnd);
                 if (len <= 0) return true;
                 StringBuilder sb = new StringBuilder(len + 1);
@@ -102,7 +110,7 @@ namespace iDisplaySender
                 if (string.IsNullOrEmpty(title)) return true;
                 RECT r;
                 if (!GetWindowRect(hWnd, out r)) return true;
-                if ((r.Right - r.Left) < 80 || (r.Bottom - r.Top) < 60) return true;
+                if ((r.Right - r.Left) < 40 || (r.Bottom - r.Top) < 40) return true;
                 list.Add(new WindowItem { Handle = hWnd, Title = title });
                 return true;
             }, IntPtr.Zero);
@@ -124,6 +132,7 @@ namespace iDisplaySender
 
         public void RefreshBounds()
         {
+            _windowHandle = IntPtr.Zero;
             switch (_mode)
             {
                 case CaptureMode.PrimaryScreen:
@@ -150,19 +159,25 @@ namespace iDisplaySender
                 case CaptureMode.Window:
                 {
                     List<WindowItem> wins = ListWindows();
-                    if (wins.Count > 0)
+                    WindowItem chosen = null;
+                    if (!string.IsNullOrEmpty(_targetTitle))
                     {
-                        WindowItem w = wins[_index % wins.Count];
-                        _windowHandle = w.Handle;
+                        foreach (WindowItem w in wins)
+                            if (w.Title == _targetTitle) { chosen = w; break; }
+                    }
+                    if (chosen == null && wins.Count > 0)
+                        chosen = wins[_index % wins.Count];
+                    if (chosen != null)
+                    {
+                        _windowHandle = chosen.Handle;
                         RECT r;
-                        if (GetWindowRect(w.Handle, out r))
+                        if (GetWindowRect(chosen.Handle, out r))
                             _region = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
                         else
                             _region = SystemInformation.VirtualScreen;
                     }
                     else
                     {
-                        _windowHandle = IntPtr.Zero;
                         _region = SystemInformation.VirtualScreen;
                     }
                     break;
@@ -203,7 +218,7 @@ namespace iDisplaySender
             return bmp;
         }
 
-        /// <summary>采集并缩放到指定分辨率（用于匹配 iPad 屏幕比例）。</summary>
+        /// <summary>采集并缩放到指定分辨率（用于匹配设定分辨率）。</summary>
         public Bitmap Capture(int targetW, int targetH)
         {
             Bitmap raw = Capture();

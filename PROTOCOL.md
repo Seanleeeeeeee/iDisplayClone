@@ -34,6 +34,13 @@
 ### 2.3 主动广播（Windows → 255.255.255.255:8899，每 3 秒）
 与 beacon 相同的 JSON。iPad 可直接监听广播省去 probe。
 
+### 2.4 接收端状态广播（iPhone/iPad → 255.255.255.255:8899，每 2 秒）
+用于 Windows 端「可用设备」列表实时显示当前连接模式下可连接的设备：
+```json
+{"m":"peer","v":1,"name":"张三的 iPad","os":"8.4.1","mode":"wireless","tcp":8900}
+```
+`mode` 为 `wireless`（无线连接）或 `wired`（有线连接）；Windows 端按当前所选模式过滤显示。
+
 > 字段说明：`tcp` 为 TCP 监听端口；`codecs` 为该主机支持的编码器列表；`name` 为显示名。
 
 ## 3. TCP 帧协议
@@ -75,10 +82,11 @@
 // iPhone/iPad → Windows
 {"cmd":"hello","device":"iPad Pro","os":"8.4.1","screenW":2048,"screenH":1536,"codecs":["h264","mjpeg"],"audio":true,"token":""}
 // Windows → iPhone/iPad
-{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true,"audio":true,"audioRate":16000,"audioCh":1}
+{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true,"audio":true,"audioRate":16000,"audioCh":1,"mode":"仅主屏幕","adaptive":true}
 ```
 - `audio`（接收端 hello）：声明是否支持声音接收。
 - `audio`/`audioRate`/`audioCh`（hello_ack）：发送端确认是否推音频及格式；三者齐备且 `audio=true` 时才会收到 type=0x03 帧。
+- `mode`/`adaptive`（hello_ack）：投屏模式名称与是否启用网络自适应，供接收端运行指示栏显示。默认 1920x1080 / 30fps，自适应开启时按网络与编码耗时动态调节帧率与码率。
 
 **心跳**
 ```json
@@ -101,9 +109,10 @@
 
 **断开与错误**
 ```json
-{"cmd":"bye","reason":"user"}
+{"cmd":"bye","reason":"server_closed"}
 {"cmd":"error","code":1001,"msg":"unsupported codec"}
 ```
+- `reason=server_closed`：Windows 端用户点击「断开投屏」，接收端停止自动重连并返回设备主界面；`reason=receiver_closed` 为接收端主动断开。
 
 ## 4. 连接状态机
 

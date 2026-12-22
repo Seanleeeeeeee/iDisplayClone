@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -61,7 +62,11 @@ namespace iDisplaySender
         {
             ClientSession s;
             lock (_sessionLock) { s = _session; _session = null; }
-            if (s != null) s.Close();
+            if (s != null)
+            {
+                s.SendBye("server_closed"); // 通知接收端主动返回主界面
+                s.Close();
+            }
             InputInjector.ReleaseAll();
             SetState("listening");
         }
@@ -139,6 +144,11 @@ namespace iDisplaySender
             private long _lastPongTicks;
             private int _width, _height, _fps, _bitrateKbps;
             private bool _allowInput;
+            private volatile int _activeFps;       // 自适应后的实际帧率
+            private volatile int _activeBitrate;   // 自适应后的实际码率
+            private string _captureKey = "";       // 投屏源设置指纹，用于实时切换
+            private bool _monitorOff;              // 仅投屏模式：主屏是否已熄屏
+            private int _blackFrames;              // 连续全黑帧计数（熄屏降级保护）
 
             public event Action<string> OnLog;
             public event Action<int, int> OnStats;
@@ -215,8 +225,10 @@ namespace iDisplaySender
                     _height = _settings.EffectiveHeight(sh);
                     if (_width % 2 != 0) _width--;
                     if (_height % 2 != 0) _height--;
-                    _fps = _settings.Fps;
+                    _fps = _settings.Fps > 0 ? _settings.Fps : 30;
                     _bitrateKbps = _settings.BitrateKbps;
+                    _activeFps = _fps;
+                    _activeBitrate = _bitrateKbps;
                     string codec = ChooseCodec(msg.Codecs);
                     InitEncoder(codec);
 
@@ -225,8 +237,17 @@ namespace iDisplaySender
                     ack.Ok = true;
                     ack.Codec = _encoder != null ? _encoder.Name : "NONE";
                     ack.Width = _width; ack.Height = _height;
-                    ack.Fps = _fps; ack.Bitrate = _bitrateKbps * 1000;
+                    ack.Fps = _activeFps; ack.Bitrate = _activeBitrate * 1000;
                     ack.Session = Guid.NewGuid().ToString("N").Substring(0, 8);
+                    ack.Mode = CaptureSourceName(_settings.CaptureSource);
+                    ack.Adaptive = _settings.AdaptiveQuality;
+
+                    // 「仅投屏」模式：开始投屏后主屏熄屏，仅在接收端显示
+                    if (_settings.CaptureSource == CaptureMode.ViewOnly)
+                    {
+                        SetMonitorPower(false);
+                        Log("仅投屏模式：主屏已熄屏，仅在接收端显示");
+                    }
 
                     // 声音投屏：客户端声明支持 audio 且本机开启了开关才启动
                     bool clientAudio = msg.Audio ?? false;
@@ -293,15 +314,17 @@ namespace iDisplaySender
 
             private void InitEncoder(string codec)
             {
-                _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex, _settings.ShowCursor);
+                _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
+                                               _settings.TargetTitle, _settings.ShowCursor);
+                _captureKey = CaptureKey();
                 Log("投屏源: " + CaptureSourceName(_settings.CaptureSource));
-                // 「仅投屏」模式：投整个桌面但禁用触摸控制回传（iPad 纯观看）
+                // 「仅投屏」模式：主屏熄屏，接收端纯观看
                 _allowInput = _settings.AllowInput && _settings.CaptureSource != CaptureMode.ViewOnly;
                 if (codec == "h264")
                 {
                     try
                     {
-                        _encoder = new H264Encoder(_width, _height, _fps, _bitrateKbps);
+                        _encoder = new H264Encoder(_width, _height, _activeFps, _activeBitrate);
                         Log("H.264 硬编码已启用");
                         return;
                     }
@@ -313,20 +336,67 @@ namespace iDisplaySender
                 _encoder = new MjpegEncoder(_settings.MjpegQuality);
             }
 
+            private string CaptureKey()
+            {
+                return _settings.CaptureSource + "|" + _settings.CaptureIndex + "|" +
+                       _settings.TargetTitle + "|" + _settings.ShowCursor;
+            }
+
             // ---- 采集编码写循环：帧队列深度 1 ----
             private void WriteLoop()
             {
                 int frames = 0, kbps = 0;
                 DateTime lastStat = DateTime.UtcNow;
+                int slowSamples = 0, fastSamples = 0;
+                int[] fpsSteps = { 15, 20, 24, 30, 60 };
                 while (_running)
                 {
                     if (_encoder == null) { Thread.Sleep(20); continue; }
-                    long interval = 10000000L / Math.Max(1, _fps);
+
+                    // 投屏源/窗口变更即时生效，无需重新连接
+                    if (_capturer != null && _captureKey != CaptureKey())
+                    {
+                        try
+                        {
+                            _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
+                                                           _settings.TargetTitle, _settings.ShowCursor);
+                            _captureKey = CaptureKey();
+                            _allowInput = _settings.AllowInput && _settings.CaptureSource != CaptureMode.ViewOnly;
+                            if (_settings.CaptureSource == CaptureMode.ViewOnly && !_monitorOff)
+                            {
+                                SetMonitorPower(false);
+                                _monitorOff = true;
+                                Log("切换到仅投屏：主屏已熄屏");
+                            }
+                            else if (_settings.CaptureSource != CaptureMode.ViewOnly && _monitorOff)
+                            {
+                                SetMonitorPower(true);
+                                _monitorOff = false;
+                            }
+                            Log("投屏源已切换: " + CaptureSourceName(_settings.CaptureSource));
+                        }
+                        catch (Exception ex) { Log("切换投屏源失败: " + ex.Message); }
+                    }
+
+                    long interval = 10000000L / Math.Max(1, _activeFps);
                     long t0 = DateTime.UtcNow.Ticks;
                     try
                     {
                         using (Bitmap bmp = _capturer.Capture(_width, _height))
                         {
+                            // 熄屏采集降级保护：显卡断电后若持续抓到全黑帧则自动唤醒主屏
+                            if (_monitorOff)
+                            {
+                                if (IsMostlyBlack(bmp)) _blackFrames++;
+                                else _blackFrames = 0;
+                                if (_blackFrames >= 8)
+                                {
+                                    SetMonitorPower(true);
+                                    _monitorOff = false;
+                                    _blackFrames = 0;
+                                    Log("当前显卡不支持熄屏采集，已恢复主屏显示（接收端仍正常投屏）");
+                                }
+                            }
                             byte[] data; bool key;
                             if (_encoder.Encode(bmp, out data, out key) && data != null)
                             {
@@ -366,6 +436,41 @@ namespace iDisplaySender
 
                     long elapsed = DateTime.UtcNow.Ticks - t0;
                     long sleep = interval - elapsed;
+
+                    // 默认自适应：按网络/编码耗时自动调节帧率与码率
+                    if (_settings.AdaptiveQuality)
+                    {
+                        if (elapsed > interval * 12 / 10) { slowSamples++; fastSamples = 0; }
+                        else if (elapsed < interval * 6 / 10) { fastSamples++; slowSamples = 0; }
+                        else { slowSamples = 0; fastSamples = 0; }
+
+                        if (slowSamples >= 6 && _activeFps > fpsSteps[0])
+                        {
+                            int next = _activeFps;
+                            foreach (int step in fpsSteps) if (step < _activeFps) next = step;
+                            _activeFps = next;
+                            _activeBitrate = Math.Max(800, _activeBitrate * 4 / 5);
+                            slowSamples = 0;
+                            RebuildEncoder();
+                            Log("网络自适应：降至 " + _activeFps + " fps / " + _activeBitrate + " kbps");
+                        }
+                        else if (fastSamples >= 60 && _activeFps < _fps)
+                        {
+                            int next = _fps;
+                            foreach (int step in fpsSteps) if (step > _activeFps && step <= _fps) { next = step; break; }
+                            _activeFps = next;
+                            _activeBitrate = Math.Min(_settings.BitrateKbps, _activeBitrate * 11 / 10);
+                            fastSamples = 0;
+                            RebuildEncoder();
+                            Log("网络自适应：升至 " + _activeFps + " fps / " + _activeBitrate + " kbps");
+                        }
+                    }
+                    else
+                    {
+                        _activeFps = _fps;
+                        _activeBitrate = _settings.BitrateKbps;
+                    }
+
                     if (sleep > 0) Thread.Sleep((int)(sleep / 10000));
 
                     if ((DateTime.UtcNow - lastStat).TotalSeconds >= 1)
@@ -376,6 +481,49 @@ namespace iDisplaySender
                     }
                 }
             }
+
+            private void RebuildEncoder()
+            {
+                string codec = _encoder is H264Encoder ? "h264" : "mjpeg";
+                if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
+                InitEncoder(codec);
+            }
+
+            /// <summary>抽样判断是否几乎全黑（用于熄屏采集降级保护）。</summary>
+            private static bool IsMostlyBlack(Bitmap bmp)
+            {
+                try
+                {
+                    int w = bmp.Width, h = bmp.Height;
+                    int stepX = Math.Max(1, w / 16), stepY = Math.Max(1, h / 12);
+                    int count = 0, dark = 0;
+                    for (int y = stepY / 2; y < h; y += stepY)
+                        for (int x = stepX / 2; x < w; x += stepX)
+                        {
+                            System.Drawing.Color c = bmp.GetPixel(x, y);
+                            count++;
+                            if (c.R < 8 && c.G < 8 && c.B < 8) dark++;
+                        }
+                    return count > 0 && dark * 100 / count >= 98;
+                }
+                catch { return false; }
+            }
+
+            /// <summary>控制显示器电源：off=true 熄屏，off=false 唤醒。</summary>
+            private static void SetMonitorPower(bool on)
+            {
+                try
+                {
+                    IntPtr broadcast = new IntPtr(-1); // HWND_BROADCAST
+                    IntPtr scMonitorPower = new IntPtr(0xF170); // SC_MONITORPOWER
+                    IntPtr state = on ? new IntPtr(-1) : new IntPtr(2); // -1=开启, 2=关闭
+                    SendMessage(broadcast, 0x0112 /* WM_SYSCOMMAND */, scMonitorPower, state);
+                }
+                catch { }
+            }
+
+            [DllImport("user32.dll")]
+            private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
             /// <summary>音频采集回调：把 PCM 数据以 TypeAudio 帧推给接收端。</summary>
             private void SendAudioPcm(byte[] pcm)
@@ -408,6 +556,15 @@ namespace iDisplaySender
                     }
                 }
                 catch { }
+            }
+
+            /// <summary>主动断开前通知接收端返回主界面。</summary>
+            public void SendBye(string reason)
+            {
+                ControlMessage bye = new ControlMessage();
+                bye.Cmd = "bye";
+                bye.Reason = reason;
+                SendControl(bye);
             }
 
             // ---- 心跳：每 2 秒 ping，6 秒无 pong 断开 ----
@@ -443,7 +600,7 @@ namespace iDisplaySender
                 switch (mode)
                 {
                     case CaptureMode.PrimaryScreen: return "仅主屏幕";
-                    case CaptureMode.ExtendedScreen: return "扩展屏";
+                    case CaptureMode.ExtendedScreen: return "仅扩展屏";
                     case CaptureMode.Window: return "窗口";
                     case CaptureMode.ViewOnly: return "仅投屏";
                     default: return "仅主屏幕";
@@ -453,6 +610,7 @@ namespace iDisplaySender
             public void Close()
             {
                 _running = false;
+                if (_monitorOff) { SetMonitorPower(true); _monitorOff = false; }
                 if (_audio != null) { try { _audio.Dispose(); } catch { } _audio = null; }
                 try { _stream.Close(); } catch { }
                 try { _client.Close(); } catch { }

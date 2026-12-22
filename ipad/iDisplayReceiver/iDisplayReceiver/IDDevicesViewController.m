@@ -1,11 +1,12 @@
 //
 //  IDDevicesViewController.m
-//  设备列表：无线连接（局域网发现+手动IP） / 有线连接（USB 数据线，手动填电脑IP）
+//  设备主界面：无线连接（局域网发现+手动IP） / 有线连接（USB 数据线，手动填电脑IP）
 //
 
 #import "IDDevicesViewController.h"
 #import "IDViewerViewController.h"
 #import "IDProtocol.h"
+#import <QuartzCore/QuartzCore.h>
 
 typedef NS_ENUM(NSInteger, IDConnMode) {
     IDConnModeWireless = 0,
@@ -37,33 +38,46 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"iDisplayClone";
-    self.tableView.backgroundColor = [UIColor colorWithWhite:0.11 alpha:1.0];
-    self.tableView.separatorColor = [UIColor colorWithWhite:0.2 alpha:1.0];
+    self.tableView.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1.0];
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.tableView.rowHeight = 76;
 
-    // 连接模式切换（无线 / 有线），iOS 8 兼容
+    // 表头：软件描述 + 连接模式切换 + 说明（与 Windows 端风格一致）
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, 118)];
+    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 8, self.view.frame.size.width - 32, 26)];
+    title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    title.text = @"iDisplayClone";
+    title.textColor = [UIColor whiteColor];
+    title.font = [UIFont boldSystemFontOfSize:21];
+    [header addSubview:title];
+
+    UILabel *subtitle = [[UILabel alloc] initWithFrame:CGRectMake(16, 34, self.view.frame.size.width - 32, 18)];
+    subtitle.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    subtitle.text = @"把 Windows 屏幕投到 iPhone/iPad";
+    subtitle.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
+    subtitle.font = [UIFont systemFontOfSize:12];
+    [header addSubview:subtitle];
+
     _modeSwitch = [[UISegmentedControl alloc] initWithItems:@[ @"无线连接", @"有线连接" ]];
-    _modeSwitch.frame = CGRectMake(12, 10, self.view.frame.size.width - 24, 30);
+    _modeSwitch.frame = CGRectMake(14, 60, self.view.frame.size.width - 28, 30);
     _modeSwitch.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     _modeSwitch.selectedSegmentIndex = 0;
-    _modeSwitch.tintColor = [UIColor colorWithRed:0.10 green:0.55 blue:0.95 alpha:1.0];
-    if ([_modeSwitch respondsToSelector:@selector(setSelectedSegmentIndex:)]) {
-        NSDictionary *normal = @{ NSForegroundColorAttributeName: [UIColor lightGrayColor],
-                                  NSFontAttributeName: [UIFont systemFontOfSize:13] };
-        NSDictionary *sel = @{ NSForegroundColorAttributeName: [UIColor whiteColor],
-                               NSFontAttributeName: [UIFont boldSystemFontOfSize:13] };
-        [_modeSwitch setTitleTextAttributes:normal forState:UIControlStateNormal];
-        [_modeSwitch setTitleTextAttributes:sel forState:UIControlStateSelected];
-    }
+    _modeSwitch.tintColor = [UIColor colorWithRed:0.04 green:0.52 blue:1.0 alpha:1.0];
+    [_modeSwitch setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor lightGrayColor],
+                                           NSFontAttributeName: [UIFont systemFontOfSize:13] }
+                               forState:UIControlStateNormal];
+    [_modeSwitch setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor whiteColor],
+                                           NSFontAttributeName: [UIFont boldSystemFontOfSize:13] }
+                               forState:UIControlStateSelected];
     [_modeSwitch addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
-
-    // 表头：模式切换 + 说明
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, 84)];
-    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [header addSubview:_modeSwitch];
-    _headerLabel = [[UILabel alloc] initWithFrame:CGRectMake(14, 46, self.view.frame.size.width - 28, 32)];
+
+    _headerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 94, self.view.frame.size.width - 32, 22)];
     _headerLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    _headerLabel.textColor = [UIColor lightGrayColor];
-    _headerLabel.font = [UIFont systemFontOfSize:12];
+    _headerLabel.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
+    _headerLabel.font = [UIFont systemFontOfSize:11];
     _headerLabel.numberOfLines = 2;
     [header addSubview:_headerLabel];
     self.tableView.tableHeaderView = header;
@@ -76,6 +90,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
     [self updateHeaderText];
     _discovery.delegate = self;
+    _discovery.broadcastMode = @"wireless";
     [_discovery start];
 }
 
@@ -85,6 +100,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
 - (void)modeChanged:(UISegmentedControl *)seg {
     _connMode = (IDConnMode)seg.selectedSegmentIndex;
+    _discovery.broadcastMode = (_connMode == IDConnModeWireless) ? @"wireless" : @"wired";
+    [_discovery sendPeerBeacon];
     [_hosts removeAllObjects];
     [_discovery clearHosts];
     [self.tableView reloadData];
@@ -94,9 +111,9 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
 - (void)updateHeaderText {
     if (_connMode == IDConnModeWireless) {
-        _headerLabel.text = @"无线连接：同一局域网自动发现电脑；也可点右上角「手动连接」输入电脑 IP。";
+        _headerLabel.text = @"无线连接：同一局域网自动发现电脑；也可输入电脑 IP。";
     } else {
-        _headerLabel.text = @"有线连接：用 USB 数据线连接电脑并信任此电脑，再点右上角「输入 IP」填电脑 IP。";
+        _headerLabel.text = @"有线连接：用 USB 数据线连接电脑并信任此电脑，再输入电脑 IP。";
     }
 }
 
@@ -127,23 +144,53 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellId = @"HostCell";
+    static NSString *cellId = @"HostCardCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
     if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId];
-        cell.textLabel.textColor = [UIColor whiteColor];
-        cell.detailTextLabel.textColor = [UIColor lightGrayColor];
-        cell.backgroundColor = [UIColor colorWithWhite:0.15 alpha:1.0];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    }
-    IDHost *host = _hosts[indexPath.row];
-    cell.textLabel.text = host.name;
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cellId];
+        cell.backgroundColor = [UIColor clearColor];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
-    NSString *sourceTag = @"局域网";
-    if ([host.source isEqualToString:@"usb"]) sourceTag = @"USB";
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(12, 4, self.view.frame.size.width - 24, 68)];
+        card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        card.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
+        card.layer.cornerRadius = 6;
+        card.tag = 100;
+        [cell.contentView addSubview:card];
+
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(12, 16, 9, 9)];
+        dot.backgroundColor = [UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0];
+        dot.layer.cornerRadius = 4.5;
+        [card addSubview:dot];
+
+        UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(30, 9, card.frame.size.width - 42, 22)];
+        name.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        name.tag = 101;
+        name.textColor = [UIColor whiteColor];
+        name.font = [UIFont boldSystemFontOfSize:14];
+        [card addSubview:name];
+
+        UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(30, 34, card.frame.size.width - 42, 26)];
+        detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        detail.tag = 102;
+        detail.textColor = [UIColor colorWithRed:0.25 green:0.62 blue:1.0 alpha:1.0];
+        detail.font = [UIFont systemFontOfSize:11];
+        detail.numberOfLines = 2;
+        [card addSubview:detail];
+    }
+
+    UIView *card = [cell.contentView viewWithTag:100];
+    card.frame = CGRectMake(12, 4, self.view.frame.size.width - 24, 68);
+    UILabel *name = (UILabel *)[card viewWithTag:101];
+    UILabel *detail = (UILabel *)[card viewWithTag:102];
+    IDHost *host = _hosts[indexPath.row];
+
+    NSString *sourceTag = @"无线";
+    if ([host.source isEqualToString:@"usb"]) sourceTag = @"有线";
     else if ([host.source isEqualToString:@"manual"]) sourceTag = @"手动";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"[%@] %@:%d   %@",
-                                 sourceTag, host.ip, host.tcpPort, host.hostDesc ?: @""];
+    name.text = host.name;
+    detail.text = [NSString stringWithFormat:@"[%@] %@:%d   %@",
+                   sourceTag, host.ip, host.tcpPort, host.hostDesc ?: @""];
     return cell;
 }
 

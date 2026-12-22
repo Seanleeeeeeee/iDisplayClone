@@ -16,6 +16,8 @@
 @optional
 /// 收到音频 PCM 帧（服务端 hello_ack 的 audio 为 YES 时才会推送）
 - (void)streamClient:(id)client didReceiveAudio:(NSData *)pcm sampleRate:(int)rate channels:(int)channels;
+/// 服务端主动断开（用户点击「断开投屏」），接收端应返回主界面且不重连
+- (void)streamClientDidCloseByServer:(id)client;
 @end
 
 @interface IDStreamClient : NSObject
@@ -25,6 +27,8 @@
 @property (nonatomic, readonly) BOOL connected;
 @property (nonatomic, readonly) int audioRate;    // 协商后的采样率（默认 16000）
 @property (nonatomic, readonly) int audioChannels; // 协商后的声道数（默认 1）
+@property (nonatomic, readonly) NSString *serverMode; // 服务端投屏模式（仅主屏幕/仅扩展屏/窗口/仅投屏）
+@property (nonatomic, readonly) BOOL adaptive;        // 服务端是否启用网络自适应
 
 - (void)connectToHost:(NSString *)ip port:(int)port deviceName:(NSString *)name os:(NSString *)os;
 - (void)disconnect;

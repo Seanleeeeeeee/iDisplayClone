@@ -3,14 +3,23 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
+        <!-- 默认深色主题；运行时由 MainWindow.ApplyTheme 动态切换 -->
         <SolidColorBrush x:Key="BgBrush" Color="#FF1E1F22"/>
         <SolidColorBrush x:Key="PanelBrush" Color="#FF2B2D31"/>
+        <SolidColorBrush x:Key="CardBrush" Color="#FF232428"/>
+        <SolidColorBrush x:Key="PreviewBrush" Color="#FF17181A"/>
+        <SolidColorBrush x:Key="ButtonBrush" Color="#FF3A3C42"/>
+        <SolidColorBrush x:Key="InputBrush" Color="#FF1E1F22"/>
+        <SolidColorBrush x:Key="DividerBrush" Color="#FF3A3C42"/>
         <SolidColorBrush x:Key="AccentBrush" Color="#FF0A84FF"/>
         <SolidColorBrush x:Key="TextBrush" Color="#FFF2F2F7"/>
         <SolidColorBrush x:Key="MutedBrush" Color="#FF98989F"/>
+        <SolidColorBrush x:Key="IdleBrush" Color="#FF8E8E93"/>
+        <SolidColorBrush x:Key="OkBrush" Color="#FF30D158"/>
+        <SolidColorBrush x:Key="ErrBrush" Color="#FFFF453A"/>
         <Style TargetType="Button">
-            <Setter Property="Background" Value="#FF3A3C42"/>
-            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ButtonBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="12,6"/>
             <Setter Property="Cursor" Value="Hand"/>

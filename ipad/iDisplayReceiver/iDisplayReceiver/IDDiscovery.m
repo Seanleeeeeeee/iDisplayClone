@@ -4,6 +4,7 @@
 
 #import "IDDiscovery.h"
 #import "IDProtocol.h"
+#import <UIKit/UIKit.h>
 #import <arpa/inet.h>
 
 @implementation IDHost
@@ -14,6 +15,7 @@
     int _sendSock;
     BOOL _running;
     NSTimer *_probeTimer;
+    NSTimer *_peerTimer;
     NSMutableDictionary *_hosts; // ip -> IDHost
 }
 @end
@@ -26,6 +28,7 @@
         _hosts = [NSMutableDictionary dictionary];
         _listenSock = -1;
         _sendSock = -1;
+        _broadcastMode = @"wireless";
     }
     return self;
 }
@@ -62,6 +65,37 @@
                                                  userInfo:nil
                                                   repeats:YES];
     [self sendProbe];
+
+    // 周期广播自身信息，Windows 端「可用设备」据此实时列出可连接设备
+    _peerTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                  target:self
+                                                selector:@selector(sendPeerBeacon)
+                                                userInfo:nil
+                                                 repeats:YES];
+    [self sendPeerBeacon];
+}
+
+- (void)sendPeerBeacon {
+    if (!_running || _sendSock < 0) return;
+    NSString *name = [[UIDevice currentDevice] name] ?: @"iPhone/iPad";
+    NSString *os = [UIDevice currentDevice].systemVersion ?: @"";
+    NSString *mode = _broadcastMode.length ? _broadcastMode : @"wireless";
+    NSDictionary *dict = @{
+        @"m": @"peer",
+        @"v": @1,
+        @"name": name,
+        @"os": os,
+        @"mode": mode,
+        @"tcp": @(ID_TCP_PORT)
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+    if (!data) return;
+    struct sockaddr_in dest;
+    memset(&dest, 0, sizeof(dest));
+    dest.sin_family = AF_INET;
+    dest.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    dest.sin_port = htons(ID_UDP_PORT);
+    sendto(_sendSock, data.bytes, data.length, 0, (struct sockaddr *)&dest, sizeof(dest));
 }
 
 - (void)sendProbe {
@@ -147,6 +181,7 @@
 - (void)stop {
     _running = NO;
     if (_probeTimer) { [_probeTimer invalidate]; _probeTimer = nil; }
+    if (_peerTimer) { [_peerTimer invalidate]; _peerTimer = nil; }
     if (_listenSock >= 0) { close(_listenSock); _listenSock = -1; }
     if (_sendSock >= 0) { close(_sendSock); _sendSock = -1; }
 }

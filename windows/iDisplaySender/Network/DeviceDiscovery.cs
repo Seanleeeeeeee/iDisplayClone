@@ -21,6 +21,8 @@ namespace iDisplaySender
         private readonly string _hostDesc;
 
         public event Action<string> OnLog;
+        /// <summary>收到接收端广播：name, ip, os, mode(wireless/wired)。</summary>
+        public event Action<string, string, string, string> OnPeerFound;
 
         public DeviceDiscovery(AppSettings settings, string hostDescription)
         {
@@ -59,6 +61,28 @@ namespace iDisplaySender
                    ",\"codecs\":[\"h264\",\"mjpeg\"],\"ver\":" + Json(Protocol.AppVersion) + "}";
         }
 
+        /// <summary>从扁平 JSON 中提取字符串字段（避免对 System.Web 的依赖）。</summary>
+        private static string ExtractJsonString(string json, string key)
+        {
+            if (string.IsNullOrEmpty(json)) return "";
+            string token = "\"" + key + "\"";
+            int p = json.IndexOf(token, StringComparison.Ordinal);
+            if (p < 0) return "";
+            p += token.Length;
+            while (p < json.Length && (json[p] == ' ' || json[p] == ':')) p++;
+            if (p >= json.Length || json[p] != '"') return "";
+            p++;
+            StringBuilder sb = new StringBuilder();
+            while (p < json.Length)
+            {
+                char c = json[p++];
+                if (c == '"') break;
+                if (c == '\\' && p < json.Length) c = json[p++];
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
         private static string Json(string s)
         {
             if (s == null) s = "";
@@ -91,6 +115,15 @@ namespace iDisplaySender
                         byte[] reply = Encoding.UTF8.GetBytes(BuildBeacon());
                         _listener.Send(reply, reply.Length, remote);
                         Log("发现请求来自 " + remote.Address);
+                    }
+                    else if (msg.Contains("\"peer\""))
+                    {
+                        string name = ExtractJsonString(msg, "name");
+                        string os = ExtractJsonString(msg, "os");
+                        string mode = ExtractJsonString(msg, "mode");
+                        if (string.IsNullOrEmpty(mode)) mode = "wireless";
+                        Action<string, string, string, string> h = OnPeerFound;
+                        if (h != null) h(name, remote.Address.ToString(), os, mode);
                     }
                 }
                 catch (SocketException) { }
