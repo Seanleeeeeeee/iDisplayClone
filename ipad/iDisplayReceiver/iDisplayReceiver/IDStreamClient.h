@@ -18,6 +18,8 @@
 - (void)streamClient:(id)client didReceiveAudio:(NSData *)pcm sampleRate:(int)rate channels:(int)channels;
 /// 服务端主动断开（用户点击「断开投屏」），接收端应返回主界面且不重连
 - (void)streamClientDidCloseByServer:(id)client;
+/// 服务端「更多设置 - 允许触摸控制电脑」在投屏中变更
+- (void)streamClient:(id)client didChangeInputEnabled:(BOOL)enabled;
 @end
 
 @interface IDStreamClient : NSObject
@@ -29,6 +31,7 @@
 @property (nonatomic, readonly) int audioChannels; // 协商后的声道数（默认 1）
 @property (nonatomic, readonly) NSString *serverMode; // 服务端投屏模式（仅主屏幕/仅扩展屏/窗口/仅投屏）
 @property (nonatomic, readonly) BOOL adaptive;        // 服务端是否启用网络自适应
+@property (nonatomic, readonly) BOOL inputEnabled;    // 服务端是否允许触摸控制电脑
 
 - (void)connectToHost:(NSString *)ip port:(int)port deviceName:(NSString *)name os:(NSString *)os;
 - (void)disconnect;

@@ -155,5 +155,6 @@ namespace iDisplaySender
         [DataMember(Name = "msg", EmitDefaultValue = false)] public string Msg;
         [DataMember(Name = "mode", EmitDefaultValue = false)] public string Mode;         // 投屏模式名称
         [DataMember(Name = "adaptive", EmitDefaultValue = false)] public bool? Adaptive;  // 是否自适应画质
+        [DataMember(Name = "input", EmitDefaultValue = false)] public bool? Input;        // 是否允许触摸控制电脑
     }
 }

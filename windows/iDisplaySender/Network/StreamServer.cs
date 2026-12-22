@@ -143,6 +143,7 @@ namespace iDisplaySender
             private uint _frameId;
             private long _lastPongTicks;
             private int _width, _height, _fps, _bitrateKbps;
+            private int _clientScreenW, _clientScreenH;
             private bool _allowInput;
             private volatile int _activeFps;       // 自适应后的实际帧率
             private volatile int _activeBitrate;   // 自适应后的实际码率
@@ -219,12 +220,8 @@ namespace iDisplaySender
             {
                 if (msg.Cmd == "hello")
                 {
-                    int sw = msg.ScreenW ?? 1920;
-                    int sh = msg.ScreenH ?? 1080;
-                    _width = _settings.EffectiveWidth(sw);
-                    _height = _settings.EffectiveHeight(sh);
-                    if (_width % 2 != 0) _width--;
-                    if (_height % 2 != 0) _height--;
+                    _clientScreenW = msg.ScreenW ?? 1920;
+                    _clientScreenH = msg.ScreenH ?? 1080;
                     _fps = _settings.Fps > 0 ? _settings.Fps : 30;
                     _bitrateKbps = _settings.BitrateKbps;
                     _activeFps = _fps;
@@ -241,6 +238,7 @@ namespace iDisplaySender
                     ack.Session = Guid.NewGuid().ToString("N").Substring(0, 8);
                     ack.Mode = CaptureSourceName(_settings.CaptureSource);
                     ack.Adaptive = _settings.AdaptiveQuality;
+                    ack.Input = _allowInput;
 
                     // 「仅投屏」模式：开始投屏后主屏熄屏，仅在接收端显示
                     if (_settings.CaptureSource == CaptureMode.ViewOnly)
@@ -274,7 +272,9 @@ namespace iDisplaySender
                     SendControl(ack);
                     Action<string, int, int> si = OnSessionInfo;
                     if (si != null) si(ack.Codec, _width, _height);
-                    Log("握手完成: " + ack.Codec + " " + _width + "x" + _height + " @" + _fps + "fps");
+                    Log("握手完成: " + ack.Codec + " " + _width + "x" + _height + " @" + _fps +
+                        "fps · 缩放 " + ScreenCapturer.DpiScale.ToString("0%") +
+                        " · 触摸控制" + (_allowInput ? "开" : "关"));
                 }
                 else if (msg.Cmd == "pong")
                 {
@@ -283,17 +283,18 @@ namespace iDisplaySender
                 else if (msg.Cmd == "input" && _allowInput)
                 {
                     InputInjector.Apply(msg.X ?? 0, msg.Y ?? 0, msg.Action ?? "move",
-                                        msg.Dx ?? 0, msg.Dy ?? 0);
+                                        msg.Dx ?? 0, msg.Dy ?? 0,
+                                        _capturer != null ? _capturer.Region : Rectangle.Empty);
                 }
                 else if (msg.Cmd == "set_quality")
                 {
                     if (msg.Width.HasValue && msg.Height.HasValue)
                     {
-                        _width = msg.Width.Value - msg.Width.Value % 2;
-                        _height = msg.Height.Value - msg.Height.Value % 2;
                         if (_encoder != null) _encoder.Dispose();
                         _encoder = null;
                         InitEncoder(_settings.Codec == CodecPreference.H264 ? "h264" : "mjpeg");
+                        Action<string, int, int> si = OnSessionInfo;
+                        if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
                         Log("画质切换: " + _width + "x" + _height);
                     }
                 }
@@ -317,9 +318,19 @@ namespace iDisplaySender
                 _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
                                                _settings.TargetTitle, _settings.ShowCursor);
                 _captureKey = CaptureKey();
-                Log("投屏源: " + CaptureSourceName(_settings.CaptureSource));
-                // 「仅投屏」模式：主屏熄屏，接收端纯观看
-                _allowInput = _settings.AllowInput && _settings.CaptureSource != CaptureMode.ViewOnly;
+                // 投屏尺寸按采集源实际分辨率 + DPI 缩放比率 + 画质档位自适应
+                Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
+                                                                _clientScreenW, _clientScreenH);
+                _width = outSize.Width;
+                _height = outSize.Height;
+                // 触摸控制权限完全由「更多设置 - 允许触摸控制电脑」决定（包括熄屏仅投屏模式）
+                _allowInput = _settings.AllowInput;
+                Log("投屏源: " + CaptureSourceName(_settings.CaptureSource) +
+                    " · 源尺寸 " + _capturer.NativeSize.Width + "x" + _capturer.NativeSize.Height +
+                    " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%") +
+                    " · 输出 " + _width + "x" + _height);
+                if (!_capturer.HasValidSource)
+                    Log("未检测到主屏之外的扩展屏，请连接副屏或切换投屏模式");
                 if (codec == "h264")
                 {
                     try
@@ -339,7 +350,8 @@ namespace iDisplaySender
             private string CaptureKey()
             {
                 return _settings.CaptureSource + "|" + _settings.CaptureIndex + "|" +
-                       _settings.TargetTitle + "|" + _settings.ShowCursor;
+                       _settings.TargetTitle + "|" + _settings.ShowCursor + "|" +
+                       _settings.AllowInput + "|" + _settings.Quality;
             }
 
             // ---- 采集编码写循环：帧队列深度 1 ----
@@ -353,15 +365,35 @@ namespace iDisplaySender
                 {
                     if (_encoder == null) { Thread.Sleep(20); continue; }
 
-                    // 投屏源/窗口变更即时生效，无需重新连接
+                    // 投屏源/窗口/触摸权限/画质档位变更即时生效，无需重新连接
                     if (_capturer != null && _captureKey != CaptureKey())
                     {
                         try
                         {
+                            int oldW = _width, oldH = _height;
+                            bool oldInput = _allowInput;
                             _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
                                                            _settings.TargetTitle, _settings.ShowCursor);
+                            Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
+                                                                            _clientScreenW, _clientScreenH);
+                            _width = outSize.Width;
+                            _height = outSize.Height;
                             _captureKey = CaptureKey();
-                            _allowInput = _settings.AllowInput && _settings.CaptureSource != CaptureMode.ViewOnly;
+                            _allowInput = _settings.AllowInput;
+                            if (oldInput != _allowInput)
+                            {
+                                ControlMessage im = new ControlMessage();
+                                im.Cmd = "input_state"; im.Input = _allowInput;
+                                SendControl(im);
+                                Log("触摸控制已" + (_allowInput ? "开启" : "关闭"));
+                            }
+                            if (_width != oldW || _height != oldH)
+                            {
+                                RebuildEncoder();
+                                Action<string, int, int> si = OnSessionInfo;
+                                if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
+                                Log("投屏尺寸自适应: " + _width + "x" + _height);
+                            }
                             if (_settings.CaptureSource == CaptureMode.ViewOnly && !_monitorOff)
                             {
                                 SetMonitorPower(false);

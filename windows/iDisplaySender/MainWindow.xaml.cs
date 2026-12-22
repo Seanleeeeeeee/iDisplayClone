@@ -368,7 +368,9 @@ namespace iDisplaySender
                 List<string> screens = ScreenCapturer.ListScreens();
                 foreach (string s in screens)
                     if (s.StartsWith("扩展屏")) CaptureTargetCombo.Items.Add(s);
-                CaptureTargetLabel.Text = "选择扩展屏（" + CaptureTargetCombo.Items.Count + " 个）";
+                CaptureTargetLabel.Text = CaptureTargetCombo.Items.Count > 0
+                    ? "选择扩展屏（主屏之外的 " + CaptureTargetCombo.Items.Count + " 个副屏）"
+                    : "未检测到扩展屏（请连接副屏后刷新）";
                 if (CaptureTargetCombo.Items.Count > 0)
                     CaptureTargetCombo.SelectedIndex = Math.Min(_settings.CaptureIndex, CaptureTargetCombo.Items.Count - 1);
             }
@@ -396,18 +398,25 @@ namespace iDisplaySender
             switch (_settings.CaptureSource)
             {
                 case CaptureMode.PrimaryScreen:
-                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕"; break;
+                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕，尺寸随分辨率与缩放比率自适应"; break;
                 case CaptureMode.ExtendedScreen:
-                    name = "仅扩展屏 #" + (_settings.CaptureIndex + 1); desc = "仅投屏选定的扩展屏幕"; break;
+                    name = "仅扩展屏 #" + (_settings.CaptureIndex + 1);
+                    desc = "仅投屏主屏之外的扩展屏（副屏），尺寸随副屏自适应"; break;
                 case CaptureMode.Window:
                     name = string.IsNullOrEmpty(_settings.TargetTitle) ? "窗口" : ("窗口: " + _settings.TargetTitle);
-                    desc = "仅投屏选定的已打开窗口"; break;
+                    desc = "仅投屏选定的已打开窗口，尺寸随窗口大小自适应"; break;
                 case CaptureMode.ViewOnly:
-                    name = "仅投屏"; desc = "开始投屏后主屏熄屏，仅在接收端显示"; break;
+                    name = "仅投屏"; desc = "开始投屏后主屏熄屏，仅在接收端显示；触摸控制由更多设置决定"; break;
                 default:
-                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕"; break;
+                    name = "仅主屏幕"; desc = "完整投屏整个主屏幕，尺寸随分辨率与缩放比率自适应"; break;
             }
-            CaptureInfo.Text = "投屏源: " + name + "（下次连接生效）";
+            ScreenCapturer probe = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
+                                                      _settings.TargetTitle, false);
+            var src = probe.NativeSize;
+            string sizeInfo = probe.HasValidSource
+                ? (src.Width + " x " + src.Height + " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%"))
+                : "无可用源";
+            CaptureInfo.Text = "投屏源: " + name + " · " + sizeInfo + "（自适应）";
             CaptureDescText.Text = desc;
             ModeBadgeText.Text = name.Length > 12 ? name.Substring(0, 12) + "…" : name;
         }
@@ -500,7 +509,7 @@ namespace iDisplaySender
                         StatusDot.Fill = Application.Current.Resources["IdleBrush"] as Brush;
                         StatusText.Text = "等待设备连接";
                         DisconnectButton.IsEnabled = false;
-                        ResolutionText.Text = "-- x --";
+                        ResolutionText.Text = "自适应";
                         RunCodecText.Text = "编码: --";
                         RunFpsText.Text = "自适应 · 基准 " + (_settings.Fps > 0 ? _settings.Fps : 30) + " fps";
                         HintText.Text = "在 iPhone/iPad 打开接收端，等待发现本机后连接";
@@ -539,6 +548,15 @@ namespace iDisplaySender
         {
             Dispatcher.Invoke(() => LogText.Text = msg);
         }
+
+        private void WinMin_Click(object sender, RoutedEventArgs e) { WindowState = WindowState.Minimized; }
+
+        private void WinMax_Click(object sender, RoutedEventArgs e)
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        }
+
+        private void WinClose_Click(object sender, RoutedEventArgs e) { Close(); }
 
         private void Exit_Click(object sender, RoutedEventArgs e) { Close(); }
 

@@ -70,6 +70,8 @@ namespace iDisplaySender
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+        [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+        private const int LOGPIXELSX = 88;
         #endregion
 
         private const int CURSOR_SHOWING = 0x00000001;
@@ -130,6 +132,78 @@ namespace iDisplaySender
             return items;
         }
 
+        /// <summary>仅主屏之外的扩展屏列表（严格排除主屏）。</summary>
+        public static List<Screen> SecondaryScreens()
+        {
+            List<Screen> list = new List<Screen>();
+            foreach (Screen s in Screen.AllScreens) if (!s.Primary) list.Add(s);
+            return list;
+        }
+
+        /// <summary>系统显示缩放比率（100% = 1.0，150% = 1.5，200% = 2.0）。</summary>
+        public static double DpiScale
+        {
+            get
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    IntPtr hdc = IntPtr.Zero;
+                    try
+                    {
+                        hdc = g.GetHdc();
+                        double d = GetDeviceCaps(hdc, LOGPIXELSX) / 96.0;
+                        if (d >= 0.5 && d <= 4.0) return d;
+                    }
+                    catch { }
+                    finally { if (hdc != IntPtr.Zero) g.ReleaseHdc(hdc); }
+                }
+                return 1.0;
+            }
+        }
+
+        /// <summary>当前采集源是否有效（如扩展屏模式但无副屏时为 false）。</summary>
+        public bool HasValidSource { get { return _region.Width >= 8 && _region.Height >= 8; } }
+
+        /// <summary>
+        /// 根据采集源物理尺寸、系统 DPI 缩放比率与画质档位计算自适应输出尺寸。
+        /// 规则：等比缩放、不放大超过源尺寸、宽高取偶数；窗口模式与扩展屏模式均按各自源尺寸自适应。
+        /// </summary>
+        public static Size ComputeOutputSize(Size native, AppSettings settings, int clientW, int clientH)
+        {
+            double scale = DpiScale;
+            if (native.Width < 8 || native.Height < 8)
+                return new Size(640, 360); // 无有效源（如未接扩展屏）时的占位尺寸
+
+            int maxW, maxH;
+            switch (settings.Quality)
+            {
+                case QualityPreset.Smooth:   maxW = 1280; maxH = 720;  break;
+                case QualityPreset.Standard: maxW = 1600; maxH = 900;  break;
+                case QualityPreset.HD:       maxW = 1920; maxH = 1080; break;
+                case QualityPreset.Ultra:    maxW = 2560; maxH = 1440; break;
+                case QualityPreset.Original: maxW = 3840; maxH = 2160; break;
+                default:
+                    // 自适应：基准 1920x1080 随 DPI 缩放比率提升上限，兼顾清晰度与编码负载
+                    maxW = (int)Math.Round(1920 * Math.Min(scale, 2.0));
+                    maxH = (int)Math.Round(1080 * Math.Min(scale, 2.0));
+                    break;
+            }
+
+            // 不超过接收端屏幕能力（留出 1.5 倍余量便于高 DPI 下清晰显示）
+            if (clientW > 64 && clientH > 64)
+            {
+                maxW = Math.Min(maxW, (int)(clientW * 1.5));
+                maxH = Math.Min(maxH, (int)(clientH * 1.5));
+            }
+
+            double factor = Math.Min(1.0, Math.Min((double)maxW / native.Width, (double)maxH / native.Height));
+            int w = (int)Math.Round(native.Width * factor);
+            int h = (int)Math.Round(native.Height * factor);
+            w = Math.Max(2, w - w % 2);
+            h = Math.Max(2, h - h % 2);
+            return new Size(w, h);
+        }
+
         public void RefreshBounds()
         {
             _windowHandle = IntPtr.Zero;
@@ -143,8 +217,8 @@ namespace iDisplaySender
                 }
                 case CaptureMode.ExtendedScreen:
                 {
-                    List<Screen> secondaries = new List<Screen>();
-                    foreach (Screen s in Screen.AllScreens) if (!s.Primary) secondaries.Add(s);
+                    // 仅主屏之外的副屏；无副屏时标记无效，绝不投主屏
+                    List<Screen> secondaries = SecondaryScreens();
                     if (secondaries.Count > 0)
                     {
                         Screen target = secondaries[_index % secondaries.Count];
@@ -152,7 +226,7 @@ namespace iDisplaySender
                     }
                     else
                     {
-                        _region = SystemInformation.VirtualScreen; // 无扩展屏则退回整个桌面
+                        _region = Rectangle.Empty;
                     }
                     break;
                 }
@@ -189,10 +263,14 @@ namespace iDisplaySender
         }
 
         public Size NativeSize { get { return _region.Size; } }
+        public Rectangle Region { get { return _region; } }
 
         /// <summary>采集当前来源，返回 32bpp 位图。</summary>
         public Bitmap Capture()
         {
+            if (!HasValidSource)
+                return new Bitmap(2, 2, PixelFormat.Format32bppRgb); // 无有效源时返回纯黑占位，避免崩溃
+
             int w = Math.Max(1, _region.Width), h = Math.Max(1, _region.Height);
             Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb);
             using (Graphics g = Graphics.FromImage(bmp))

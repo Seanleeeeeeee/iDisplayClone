@@ -30,6 +30,7 @@
     BOOL _closedByServer;
     NSString *_serverMode;
     BOOL _adaptive;
+    BOOL _inputEnabled;
 }
 @end
 
@@ -45,6 +46,7 @@
     _audioRate = 16000;
     _audioChannels = 1;
     _closedByServer = NO;
+    _inputEnabled = YES;
     }
     return self;
 }
@@ -54,6 +56,7 @@
 - (int)audioChannels { return _audioChannels; }
 - (NSString *)serverMode { return _serverMode; }
 - (BOOL)adaptive { return _adaptive; }
+- (BOOL)inputEnabled { return _inputEnabled; }
 
 #pragma mark - 连接生命周期
 
@@ -202,7 +205,9 @@
         if (msg[@"audioCh"]) _audioChannels = [msg[@"audioCh"] intValue];
         _serverMode = msg[@"mode"] ?: @"仅主屏幕";
         _adaptive = msg[@"adaptive"] ? [msg[@"adaptive"] boolValue] : NO;
-        [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d%@", codec, w, h, audio ? @" · 声音" : @""]];
+        _inputEnabled = msg[@"input"] ? [msg[@"input"] boolValue] : YES;
+        [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d%@%@", codec, w, h,
+                          audio ? @" · 声音" : @"", _inputEnabled ? @"" : @" · 仅观看"]];
         if ([self.delegate respondsToSelector:@selector(streamClient:didConnectWithCodec:width:height:audio:)])
             [self.delegate streamClient:self didConnectWithCodec:codec width:w height:h audio:audio];
     } else if ([cmd isEqualToString:@"ping"]) {
@@ -210,6 +215,10 @@
         [self sendControl:@{ @"cmd": @"pong", @"t": @([IDProtocol nowMs]) }];
     } else if ([cmd isEqualToString:@"pong"]) {
         _lastPong = [NSDate date];
+    } else if ([cmd isEqualToString:@"input_state"]) {
+        _inputEnabled = msg[@"input"] ? [msg[@"input"] boolValue] : YES;
+        if ([self.delegate respondsToSelector:@selector(streamClient:didChangeInputEnabled:)])
+            [self.delegate streamClient:self didChangeInputEnabled:_inputEnabled];
     } else if ([cmd isEqualToString:@"bye"]) {
         [self emitStatus:@"对端已停止投屏"];
         _closedByServer = YES;

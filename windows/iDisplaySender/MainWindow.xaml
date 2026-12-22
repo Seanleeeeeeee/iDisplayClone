@@ -1,11 +1,18 @@
 <Window x:Class="iDisplaySender.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="iDisplayClone - 投屏" Height="720" Width="1060"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="iDisplayClone - 投屏" Height="728" Width="1060"
         MinHeight="620" MinWidth="940"
         Background="{DynamicResource BgBrush}"
         Foreground="{DynamicResource TextBrush}"
+        WindowStyle="None" ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen" Closed="Window_Closed">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="34" ResizeBorderThickness="6"
+                            GlassFrameThickness="0" CornerRadius="0"
+                            UseAeroCaptionButtons="False"/>
+    </shell:WindowChrome.WindowChrome>
 
     <Window.Resources>
         <Style x:Key="SectionTitle" TargetType="TextBlock">
@@ -19,23 +26,60 @@
             <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
             <Setter Property="Margin" Value="0,6,0,3"/>
         </Style>
+        <Style x:Key="WinBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="42"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource ButtonBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
 
-    <Grid Margin="14">
+    <Grid Margin="0">
         <Grid.RowDefinitions>
+            <RowDefinition Height="34"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- 顶部标题与外观设置 -->
-        <Grid Grid.Row="0" Margin="0,0,0,12">
+        <!-- 自定义顶部标题栏：与窗口背景同色，深浅主题完全统一 -->
+        <Grid Grid.Row="0" Background="{DynamicResource BgBrush}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                <TextBlock Text="iDisplayClone" FontSize="12" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                <TextBlock Text="  -  投屏" FontSize="12"
+                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Style="{StaticResource WinBtn}" Content="─" Click="WinMin_Click" ToolTip="最小化"/>
+                <Button Style="{StaticResource WinBtn}" Content="□" Click="WinMax_Click" ToolTip="最大化/还原"/>
+                <Button Style="{StaticResource WinBtn}" Content="✕" Click="WinClose_Click" ToolTip="退出"
+                        Foreground="{DynamicResource ErrBrush}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- 应用标题与外观设置 -->
+        <Grid Grid.Row="1" Margin="14,4,14,12" Background="{DynamicResource BgBrush}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel>
-                <TextBlock Text="iDisplayClone" FontSize="24" FontWeight="SemiBold"/>
+                <TextBlock Text="iDisplayClone" FontSize="24" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextBrush}"/>
                 <TextBlock Text="把 Windows 屏幕投到 iPhone/iPad"
                            Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,2,0,0"/>
             </StackPanel>
@@ -55,7 +99,7 @@
         </Grid>
 
         <!-- 主体三栏 -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="2" Margin="14,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="274"/>
                 <ColumnDefinition Width="*"/>
@@ -100,7 +144,8 @@
                                             <Ellipse Width="9" Height="9" Fill="{DynamicResource OkBrush}" VerticalAlignment="Top"
                                                      Margin="0,5,8,0"/>
                                             <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12"/>
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12"
+                                                           Foreground="{DynamicResource TextBrush}"/>
                                                 <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                                                     <Border Background="{DynamicResource ButtonBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,6,0">
                                                         <TextBlock Text="{Binding Source}" FontSize="10" Foreground="{DynamicResource AccentBrush}"/>
@@ -157,7 +202,8 @@
                     <!-- 运行状态行 -->
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse x:Name="StatusDot" Width="11" Height="11" Fill="{DynamicResource IdleBrush}" Margin="0,0,8,0"/>
-                        <TextBlock x:Name="StatusText" Text="等待设备连接" FontSize="15" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="StatusText" Text="等待设备连接" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}"/>
                     </StackPanel>
 
                     <!-- 运行指示卡片 -->
@@ -184,8 +230,8 @@
                             </StackPanel>
 
                             <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,16,0,0">
-                                <TextBlock x:Name="ResolutionText" Text="1920 x 1080" FontSize="32" FontWeight="SemiBold"
-                                           HorizontalAlignment="Center"/>
+                                <TextBlock x:Name="ResolutionText" Text="自适应" FontSize="32" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Center"/>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
                                     <TextBlock x:Name="RunCodecText" Text="编码: --" Foreground="{DynamicResource MutedBrush}"
                                                FontSize="12" Margin="0,0,16,0"/>
@@ -228,7 +274,7 @@
                             <ComboBoxItem Content="窗口"/>
                             <ComboBoxItem Content="仅投屏（主屏熄屏）"/>
                         </ComboBox>
-                        <TextBlock x:Name="CaptureDescText" Text="完整投屏整个主屏幕"
+                        <TextBlock x:Name="CaptureDescText" Text="完整投屏整个主屏幕，尺寸随分辨率与缩放自适应"
                                    Foreground="{DynamicResource MutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         <TextBlock x:Name="CaptureTargetLabel" Text="具体目标" Style="{StaticResource FieldLabel}" Visibility="Collapsed"/>
                         <ComboBox x:Name="CaptureTargetCombo" Visibility="Collapsed"
@@ -283,9 +329,12 @@
                         <Border Background="{DynamicResource CardBrush}" CornerRadius="6" Padding="10" Margin="0,8,0,0">
                             <StackPanel>
                                 <TextBlock Text="连接信息" Foreground="{DynamicResource MutedBrush}" FontSize="11"/>
-                                <TextBlock x:Name="CodecInfo" Text="编码: --" FontSize="12" Margin="0,4,0,0"/>
-                                <TextBlock x:Name="TargetInfo" Text="目标: --" FontSize="12" Margin="0,2,0,0"/>
-                                <TextBlock x:Name="AudioInfo" Text="声音: 关闭" FontSize="12" Margin="0,2,0,0"/>
+                                <TextBlock x:Name="CodecInfo" Text="编码: --" FontSize="12" Margin="0,4,0,0"
+                                           Foreground="{DynamicResource TextBrush}"/>
+                                <TextBlock x:Name="TargetInfo" Text="目标: --" FontSize="12" Margin="0,2,0,0"
+                                           Foreground="{DynamicResource TextBrush}"/>
+                                <TextBlock x:Name="AudioInfo" Text="声音: 关闭" FontSize="12" Margin="0,2,0,0"
+                                           Foreground="{DynamicResource TextBrush}"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -294,13 +343,14 @@
         </Grid>
 
         <!-- 底部状态栏 -->
-        <Grid Grid.Row="2" Margin="0,12,0,0">
+        <Grid Grid.Row="3" Margin="14,12,14,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="StatsText" Text="FPS: 0    码率: 0 kbps" VerticalAlignment="Center" Margin="0,0,14,0"/>
+            <TextBlock x:Name="StatsText" Text="FPS: 0    码率: 0 kbps" VerticalAlignment="Center" Margin="0,0,14,0"
+                       Foreground="{DynamicResource TextBrush}"/>
             <TextBlock x:Name="LogText" Grid.Column="1" Text="就绪" Foreground="{DynamicResource MutedBrush}"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             <Button Grid.Column="2" Content="退出" Click="Exit_Click" Padding="14,5"/>

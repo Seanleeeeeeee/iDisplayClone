@@ -23,6 +23,7 @@
     UIButton *_disconnectBtn;
     BOOL _controlEnabled;   // 触摸回传开关
     BOOL _barsHidden;
+    NSString *_infoBase;
     UILongPressGestureRecognizer *_longPress;
     CGFloat _lastScrollY;
 }
@@ -185,7 +186,7 @@
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)gr {
-    if (gr.numberOfTouches != 2) return; // 仅双指平移
+    if (!_controlEnabled || gr.numberOfTouches != 2) return; // 仅双指平移
     CGPoint delta = [gr translationInView:self.view];
     if (gr.state == UIGestureRecognizerStateChanged) {
         CGPoint c = self.view.center;
@@ -201,6 +202,10 @@
 }
 
 - (void)toggleControl:(id)sender {
+    if (!_client.inputEnabled) {
+        [self updateStatus:@"电脑端「更多设置」未允许触摸控制"];
+        return;
+    }
     _controlEnabled = !_controlEnabled;
     [self updateStatus:[NSString stringWithFormat:@"触摸控制已%@", _controlEnabled ? @"开启" : @"关闭"]];
 }
@@ -237,11 +242,13 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 - (void)streamClient:(id)client didConnectWithCodec:(NSString *)codec width:(int)w height:(int)h audio:(BOOL)audio {
     NSString *mode = _client.serverMode.length ? _client.serverMode : @"仅主屏幕";
     NSString *adaptive = _client.adaptive ? @" · 网络自适应" : @"";
-    [self updateStatus:[NSString stringWithFormat:@"投屏运行中 · %@%@", mode, audio ? @" · 声音开" : @""]];
-    [self updateInfo:[NSString stringWithFormat:@"%dx%d · %@%@ · %@",
-                      w, h, codec, adaptive, audio ? @"声音开" : @"静音"]];
+    _controlEnabled = _client.inputEnabled; // 熄屏等模式下同样由电脑端「更多设置」决定
+    [self updateStatus:[NSString stringWithFormat:@"投屏运行中 · %@%@%@", mode,
+                        audio ? @" · 声音开" : @"", _controlEnabled ? @"" : @" · 仅观看"]];
+    _infoBase = [NSString stringWithFormat:@"%dx%d · %@%@", w, h, codec, adaptive];
+    [self updateInfo:[_infoBase stringByAppendingFormat:@" · 触摸%@", _controlEnabled ? @"开" : @"关"]];
     [self setDotColor:[UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0]];
-    [_client sendTouchX:0.5 y:0.5 action:@"move" dx:0 dy:0]; // 触发一次光标同步
+    if (_controlEnabled) [_client sendTouchX:0.5 y:0.5 action:@"move" dx:0 dy:0]; // 触发一次光标同步
 
     if (audio) {
         if (!_audioPlayer) _audioPlayer = [[IDAudioPlayer alloc] init];
@@ -252,6 +259,15 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     }
 }
 
+- (void)streamClient:(id)client didChangeInputEnabled:(BOOL)enabled {
+    _controlEnabled = enabled;
+    NSString *mode = _client.serverMode.length ? _client.serverMode : @"仅主屏幕";
+    [self updateStatus:[NSString stringWithFormat:@"投屏运行中 · %@ · 触摸控制已%@",
+                        mode, enabled ? @"开启" : @"关闭"]];
+    [self updateInfo:[(_infoBase ?: @"-- x --  ·  编码: --")
+                      stringByAppendingFormat:@" · 触摸%@", enabled ? @"开" : @"关"]];
+}
+
 - (void)streamClient:(id)client didReceiveAudio:(NSData *)pcm sampleRate:(int)rate channels:(int)channels {
     [_audioPlayer pushPCM:pcm];
 }
@@ -259,6 +275,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 - (void)streamClientDidDisconnect:(id)client reason:(NSString *)reason {
     [self updateStatus:[NSString stringWithFormat:@"连接断开: %@（自动重连中）", reason ?: @""]];
     [self updateInfo:@"-- x --  ·  编码: --"];
+    _infoBase = nil;
     [self setDotColor:[UIColor colorWithWhite:0.56 alpha:1.0]];
     [_videoView clear];
     [_decoder reset];

@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Runtime.InteropServices;
 
 namespace iDisplaySender
@@ -23,15 +24,23 @@ namespace iDisplaySender
 
         private static bool _leftDown;
 
-        /// <summary>x,y 为 0..1 归一化坐标，映射到虚拟屏幕物理像素。</summary>
-        public static void Apply(double x, double y, string action, double dx, double dy)
+        /// <summary>x,y 为 0..1 归一化坐标，映射到当前投屏源区域（主屏/扩展屏/窗口）物理像素。</summary>
+        public static void Apply(double x, double y, string action, double dx, double dy, Rectangle region)
         {
             if (x < 0) x = 0; if (x > 1) x = 1;
             if (y < 0) y = 0; if (y > 1) y = 1;
-            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            int vx, vy, vw, vh;
+            if (region.Width >= 8 && region.Height >= 8)
+            {
+                vx = region.X; vy = region.Y; vw = region.Width; vh = region.Height;
+            }
+            else
+            {
+                vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            }
             int px = vx + (int)(x * vw);
             int py = vy + (int)(y * vh);
 
