@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -394,7 +393,7 @@ namespace iDisplaySender
             if (isExtend)
             {
                 ScreenCapturer.ExtendSourceKind kind;
-                Rectangle region = ScreenCapturer.ExtendRegion(out kind);
+                System.Drawing.Rectangle region = ScreenCapturer.ExtendRegion(out kind);
                 CaptureTargetLabel.Visibility = Visibility.Visible;
                 CaptureTargetLabel.Text = kind == ScreenCapturer.ExtendSourceKind.RightMonitor
                     ? "已检测到主屏右侧扩展屏：" + region.Width + "x" + region.Height + "（独立桌面延伸）"
