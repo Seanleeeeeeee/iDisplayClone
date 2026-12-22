@@ -9,7 +9,7 @@ using System.Windows.Forms;
 namespace iDisplaySender
 {
     /// <summary>
-    /// 屏幕/窗口采集：支持整个虚拟桌面、主屏、指定副屏、指定窗口。
+    /// 屏幕/窗口采集：支持主屏、扩展屏、指定窗口、整个虚拟桌面（仅投屏）。
     /// 兼容 Win7/8/10/11 与多显示器；窗口用 PrintWindow，失败自动回退到屏幕区域抓取。
     /// </summary>
     internal class ScreenCapturer
@@ -21,7 +21,7 @@ namespace iDisplaySender
         private IntPtr _windowHandle = IntPtr.Zero;
 
         public ScreenCapturer(bool showCursor)
-            : this(CaptureMode.FullDesktop, 0, showCursor)
+            : this(CaptureMode.PrimaryScreen, 0, showCursor)
         {
         }
 
@@ -109,14 +109,13 @@ namespace iDisplaySender
             return list;
         }
 
-        /// <summary>可用显示器描述列表（供界面下拉：整个桌面 / 主屏 / 各副屏）。</summary>
+        /// <summary>可用显示器描述列表（供界面下拉：仅主屏幕 / 各扩展屏）。</summary>
         public static List<string> ListScreens()
         {
             List<string> items = new List<string>();
-            items.Add("整个桌面（所有屏幕）");
             foreach (Screen s in Screen.AllScreens)
             {
-                items.Add((s.Primary ? "主屏 - " : "副屏 - ") +
+                items.Add((s.Primary ? "主屏 - " : "扩展屏 - ") +
                           s.Bounds.Width + "x" + s.Bounds.Height +
                           " @" + s.Bounds.X + "," + s.Bounds.Y);
             }
@@ -133,7 +132,7 @@ namespace iDisplaySender
                     _region = primary != null ? primary.Bounds : SystemInformation.VirtualScreen;
                     break;
                 }
-                case CaptureMode.SecondaryScreen:
+                case CaptureMode.ExtendedScreen:
                 {
                     List<Screen> secondaries = new List<Screen>();
                     foreach (Screen s in Screen.AllScreens) if (!s.Primary) secondaries.Add(s);
@@ -144,7 +143,7 @@ namespace iDisplaySender
                     }
                     else
                     {
-                        _region = SystemInformation.VirtualScreen; // 无副屏则退回整个桌面
+                        _region = SystemInformation.VirtualScreen; // 无扩展屏则退回整个桌面
                     }
                     break;
                 }

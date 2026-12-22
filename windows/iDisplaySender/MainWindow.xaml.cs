@@ -50,11 +50,9 @@ namespace iDisplaySender
         {
             CodecCombo.SelectedIndex = (int)_settings.Codec;
             QualityCombo.SelectedIndex = (int)_settings.Quality;
-            FpsCombo.SelectedIndex = FpsIndex(_settings.Fps);
             CursorCheck.IsChecked = _settings.ShowCursor;
             AllowInputCheck.IsChecked = _settings.AllowInput;
             ReconnectCheck.IsChecked = _settings.AutoReconnect;
-            AdaptiveFpsCheck.IsChecked = _settings.AdaptiveFps;
             AudioCheck.IsChecked = _settings.EnableAudio;
             ManualIpBox.Text = _settings.LastTargetIp;
 
@@ -77,11 +75,6 @@ namespace iDisplaySender
             UpdateAudioInfo();
         }
 
-        private static int FpsIndex(int fps)
-        {
-            switch (fps) { case 15: return 0; case 20: return 1; case 60: return 3; default: return 2; }
-        }
-
         // ---------- 设备列表 ----------
         private void DeviceSweep(object sender, EventArgs e)
         {
@@ -96,7 +89,7 @@ namespace iDisplaySender
             }
             if (!string.IsNullOrEmpty(_manualIp) && !ContainsIp(_manualIp))
             {
-                _devices.Add(new PeerDevice { Name = "手动设备", Ip = _manualIp, IsManual = true, LastSeen = now });
+                _devices.Add(new PeerDevice { Name = "手动设备", Ip = _manualIp, Os = "手动添加", IsManual = true, LastSeen = now });
             }
         }
 
@@ -146,8 +139,8 @@ namespace iDisplaySender
             _settings.ConnectMode = WiredRadio.IsChecked == true ? ConnectionMode.WiredDirect : ConnectionMode.AutoDiscover;
             _settings.Save();
             OnLog(_settings.ConnectMode == ConnectionMode.WiredDirect
-                ? "有线直连模式：用网线/USB 连接 iPad，在 iPad 手动连接里填本机 IP"
-                : "无线发现模式：等待 iPad 通过局域网发现本机");
+                ? "有线连接模式：用 USB 数据线连接设备，在设备端选「有线连接」填本机 IP"
+                : "无线连接模式：同一局域网自动发现，或在设备端输入本机 IP");
         }
 
         private void ApplyConnectModeUi()
@@ -181,8 +174,8 @@ namespace iDisplaySender
         // ---------- 连接控制 ----------
         private void Connect_Click(object sender, RoutedEventArgs e)
         {
-            OnLog("等待 iPad 连接本机 TCP 端口 " + _settings.TcpPort +
-                  "；请在 iPad 接收端选择本机（IP: " + (_settings.BindIp ?? LocalIpAddresses()[0]) + "）");
+            OnLog("等待设备连接本机 TCP 端口 " + _settings.TcpPort +
+                  "；请在 iPhone/iPad 接收端选择本机（IP: " + (_settings.BindIp ?? LocalIpAddresses()[0]) + "）");
         }
 
         private void Disconnect_Click(object sender, RoutedEventArgs e)
@@ -210,7 +203,7 @@ namespace iDisplaySender
         private void RefreshCaptureTargets()
         {
             CaptureMode mode = _settings.CaptureSource;
-            bool needTarget = mode == CaptureMode.SecondaryScreen || mode == CaptureMode.Window;
+            bool needTarget = mode == CaptureMode.ExtendedScreen || mode == CaptureMode.Window;
             CaptureTargetLabel.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             CaptureTargetCombo.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             RefreshTargetsBtn.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
@@ -226,9 +219,9 @@ namespace iDisplaySender
             else
             {
                 List<string> screens = ScreenCapturer.ListScreens();
-                for (int i = 1; i < screens.Count; i++) // 跳过第 0 项「整个桌面」
-                    if (!screens[i].StartsWith("主屏")) CaptureTargetCombo.Items.Add(screens[i]);
-                CaptureTargetLabel.Text = "选择副屏（" + CaptureTargetCombo.Items.Count + " 个）";
+                foreach (string s in screens)
+                    if (s.StartsWith("扩展屏")) CaptureTargetCombo.Items.Add(s);
+                CaptureTargetLabel.Text = "选择扩展屏（" + CaptureTargetCombo.Items.Count + " 个）";
             }
             if (CaptureTargetCombo.Items.Count > 0)
                 CaptureTargetCombo.SelectedIndex = Math.Min(_settings.CaptureIndex, CaptureTargetCombo.Items.Count - 1);
@@ -251,10 +244,11 @@ namespace iDisplaySender
             string name;
             switch (_settings.CaptureSource)
             {
-                case CaptureMode.PrimaryScreen: name = "主屏"; break;
-                case CaptureMode.SecondaryScreen: name = "副屏 #" + (_settings.CaptureIndex + 1); break;
+                case CaptureMode.PrimaryScreen: name = "仅主屏幕"; break;
+                case CaptureMode.ExtendedScreen: name = "扩展屏 #" + (_settings.CaptureIndex + 1); break;
                 case CaptureMode.Window: name = "窗口 #" + (_settings.CaptureIndex + 1); break;
-                default: name = "整个桌面"; break;
+                case CaptureMode.ViewOnly: name = "仅投屏（整个桌面）"; break;
+                default: name = "仅主屏幕"; break;
             }
             CaptureInfo.Text = "投屏源: " + name + "（下次连接生效）";
         }
@@ -265,7 +259,6 @@ namespace iDisplaySender
             if (!_initialized || _settings == null) return;
             if (QualityCombo.SelectedIndex < 0) return;
             _settings.ApplyPreset((QualityPreset)QualityCombo.SelectedIndex);
-            FpsCombo.SelectedIndex = FpsIndex(_settings.Fps);
             _settings.Save();
             if (_server.IsConnected) OnLog("画质变更将在下次连接/切换后生效");
         }
@@ -277,24 +270,12 @@ namespace iDisplaySender
             _settings.Save();
         }
 
-        private void FpsCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-            if (!_initialized || _settings == null) return;
-            int[] vals = { 15, 20, 30, 60 };
-            if (FpsCombo.SelectedIndex >= 0 && FpsCombo.SelectedIndex < vals.Length)
-            {
-                _settings.Fps = vals[FpsCombo.SelectedIndex];
-                _settings.Save();
-            }
-        }
-
         private void OptionCheck_Click(object sender, RoutedEventArgs e)
         {
             if (!_initialized || _settings == null) return;
             _settings.ShowCursor = CursorCheck.IsChecked == true;
             _settings.AllowInput = AllowInputCheck.IsChecked == true;
             _settings.AutoReconnect = ReconnectCheck.IsChecked == true;
-            _settings.AdaptiveFps = AdaptiveFpsCheck.IsChecked == true;
             _settings.EnableAudio = AudioCheck.IsChecked == true;
             _settings.Save();
             UpdateAudioInfo();
@@ -323,15 +304,15 @@ namespace iDisplaySender
                         StatusDot.Fill = System.Windows.Media.Brushes.LimeGreen;
                         StatusText.Text = "已连接 - 正在投屏";
                         DisconnectButton.IsEnabled = true;
-                        HintText.Text = "投屏中，可在 iPad 上全屏观看";
+                        HintText.Text = "投屏中，可在设备上全屏观看";
                         break;
                     case "listening":
                         StatusDot.Fill = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x8E, 0x8E, 0x93));
-                        StatusText.Text = "正在等待 iPad 连接...";
+                        StatusText.Text = "正在等待设备连接...";
                         DisconnectButton.IsEnabled = false;
                         ResolutionText.Text = "-- x --";
                         CodecInfo.Text = "编码: --";
-                        HintText.Text = "在 iPad 打开接收端，等待发现本机后点击连接";
+                        HintText.Text = "在 iPhone/iPad 打开接收端，等待发现本机后连接";
                         break;
                     case "error":
                         StatusDot.Fill = System.Windows.Media.Brushes.OrangeRed;

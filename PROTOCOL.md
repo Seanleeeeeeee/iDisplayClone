@@ -56,8 +56,11 @@
 |---:|---|---|
 | 0x01 | VIDEO_H264 | Annex-B 格式 H.264（含 SPS/PPS，作为关键帧起始） |
 | 0x02 | VIDEO_MJPEG | 单个 JPEG 图像 |
+| 0x03 | AUDIO_PCM | 16bit 小端 PCM（采样率/声道见握手，默认 16kHz/单声道） |
 | 0x10 | CONTROL | UTF-8 JSON 控制消息 |
 | 0x20 | AUTH | 认证请求（保留） |
+
+> 音频帧仅在接收端 hello 声明 `"audio":true`、且发送端开启「声音投屏」时推送；与视频帧共用帧头，`frameId` 同一序列。接收端用环形缓冲吸收网络抖动，积压超上限丢弃最旧数据以控制延迟。
 
 ### 3.3 flags 位标志
 | 位 | 名称 | 说明 |
@@ -69,11 +72,13 @@
 
 **握手**
 ```json
-// iPad → Windows
-{"cmd":"hello","device":"iPad Pro","os":"8.4.1","screenW":2048,"screenH":1536,"codecs":["h264","mjpeg"],"token":""}
-// Windows → iPad
-{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true}
+// iPhone/iPad → Windows
+{"cmd":"hello","device":"iPad Pro","os":"8.4.1","screenW":2048,"screenH":1536,"codecs":["h264","mjpeg"],"audio":true,"token":""}
+// Windows → iPhone/iPad
+{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true,"audio":true,"audioRate":16000,"audioCh":1}
 ```
+- `audio`（接收端 hello）：声明是否支持声音接收。
+- `audio`/`audioRate`/`audioCh`（hello_ack）：发送端确认是否推音频及格式；三者齐备且 `audio=true` 时才会收到 type=0x03 帧。
 
 **心跳**
 ```json
@@ -139,8 +144,13 @@ iPad 没有标准以太网口，有线连接通过以下任一方式实现，协
 
 ## 7. 兼容性矩阵
 
-| iPadOS/iOS | H.264 硬解 | MJPEG 软解 | 触摸回传 | 说明 |
-|---|---|---|---|---|
-| 8.4.1 ~ 9.x | ✅ VideoToolbox | ✅ | ✅ | 最低部署目标 |
-| 10.x ~ 12.x | ✅ | ✅ | ✅ | 需适配状态栏安全区 |
-| 13.x ~ 17.x+ | ✅ | ✅ | ✅ | 使用 `@available` 适配新 API |
+接收端工程 `TARGETED_DEVICE_FAMILY = "1,2"`，**iPhone/iPod touch 与 iPad 均可安装**；部署目标 iOS 8.0，覆盖 iPadOS 8.4.1 及更高版本。
+
+| iPadOS/iOS | H.264 硬解 | MJPEG 软解 | 触摸回传 | 声音接收 | 说明 |
+|---|---|---|---|---|---|
+| 8.4.1 ~ 9.x | ✅ VideoToolbox | ✅ | ✅ | ✅ AudioQueue | 最低部署目标 |
+| 10.x ~ 12.x | ✅ | ✅ | ✅ | ✅ | 需适配状态栏安全区 |
+| 13.x ~ 17.x+ | ✅ | ✅ | ✅ | ✅ | 使用 `@available` 适配新 API |
+
+- 声音接收基于 AudioQueue（iOS 2.0+ 系统 API），iOS 8.4.1 完全支持。
+- 连接模式：无线（局域网 UDP 发现 + 手动 IP）/ 有线（USB 数据线，手动填电脑 IP），协议层一致。

@@ -25,6 +25,8 @@
     NSDate *_lastPong;
     int _retryDelay;
     uint32_t _controlFrameId;
+    int _audioRate;
+    int _audioChannels;
 }
 @end
 
@@ -37,11 +39,15 @@
         _autoReconnect = YES;
         _sendLock = [[NSLock alloc] init];
         _retryDelay = 1;
+        _audioRate = 16000;
+        _audioChannels = 1;
     }
     return self;
 }
 
 - (BOOL)connected { return _connected; }
+- (int)audioRate { return _audioRate; }
+- (int)audioChannels { return _audioChannels; }
 
 #pragma mark - 连接生命周期
 
@@ -150,6 +156,9 @@
         } else if (fh.type == IDFrameTypeH264 || fh.type == IDFrameTypeMjpeg) {
             if ([self.delegate respondsToSelector:@selector(streamClient:didReceiveFrame:type:keyframe:)])
                 [self.delegate streamClient:self didReceiveFrame:payload type:(IDFrameType)fh.type keyframe:keyframe];
+        } else if (fh.type == IDFrameTypeAudio) {
+            if ([self.delegate respondsToSelector:@selector(streamClient:didReceiveAudio:sampleRate:channels:)])
+                [self.delegate streamClient:self didReceiveAudio:payload sampleRate:_audioRate channels:_audioChannels];
         }
     }
 }
@@ -181,9 +190,12 @@
         NSString *codec = msg[@"codec"] ?: @"unknown";
         int w = msg[@"width"] ? [msg[@"width"] intValue] : 0;
         int h = msg[@"height"] ? [msg[@"height"] intValue] : 0;
-        [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d", codec, w, h]];
-        if ([self.delegate respondsToSelector:@selector(streamClient:didConnectWithCodec:width:height:)])
-            [self.delegate streamClient:self didConnectWithCodec:codec width:w height:h];
+        BOOL audio = msg[@"audio"] ? [msg[@"audio"] boolValue] : NO;
+        if (msg[@"audioRate"]) _audioRate = [msg[@"audioRate"] intValue];
+        if (msg[@"audioCh"]) _audioChannels = [msg[@"audioCh"] intValue];
+        [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d%@", codec, w, h, audio ? @" · 声音" : @""]];
+        if ([self.delegate respondsToSelector:@selector(streamClient:didConnectWithCodec:width:height:audio:)])
+            [self.delegate streamClient:self didConnectWithCodec:codec width:w height:h audio:audio];
     } else if ([cmd isEqualToString:@"ping"]) {
         _lastPong = [NSDate date];
         [self sendControl:@{ @"cmd": @"pong", @"t": @([IDProtocol nowMs]) }];

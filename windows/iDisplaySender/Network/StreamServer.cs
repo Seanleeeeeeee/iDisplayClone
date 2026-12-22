@@ -139,7 +139,6 @@ namespace iDisplaySender
             private long _lastPongTicks;
             private int _width, _height, _fps, _bitrateKbps;
             private bool _allowInput;
-            private volatile int _adaptiveFps; // 自适应后的实际帧率
 
             public event Action<string> OnLog;
             public event Action<int, int> OnStats;
@@ -217,7 +216,6 @@ namespace iDisplaySender
                     if (_width % 2 != 0) _width--;
                     if (_height % 2 != 0) _height--;
                     _fps = _settings.Fps;
-                    _adaptiveFps = _fps;
                     _bitrateKbps = _settings.BitrateKbps;
                     string codec = ChooseCodec(msg.Codecs);
                     InitEncoder(codec);
@@ -297,6 +295,8 @@ namespace iDisplaySender
             {
                 _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex, _settings.ShowCursor);
                 Log("投屏源: " + CaptureSourceName(_settings.CaptureSource));
+                // 「仅投屏」模式：投整个桌面但禁用触摸控制回传（iPad 纯观看）
+                _allowInput = _settings.AllowInput && _settings.CaptureSource != CaptureMode.ViewOnly;
                 if (codec == "h264")
                 {
                     try
@@ -318,11 +318,10 @@ namespace iDisplaySender
             {
                 int frames = 0, kbps = 0;
                 DateTime lastStat = DateTime.UtcNow;
-                int slowSamples = 0, fastSamples = 0; // 帧率自适应统计
                 while (_running)
                 {
                     if (_encoder == null) { Thread.Sleep(20); continue; }
-                    long interval = 10000000L / Math.Max(1, _adaptiveFps);
+                    long interval = 10000000L / Math.Max(1, _fps);
                     long t0 = DateTime.UtcNow.Ticks;
                     try
                     {
@@ -367,30 +366,6 @@ namespace iDisplaySender
 
                     long elapsed = DateTime.UtcNow.Ticks - t0;
                     long sleep = interval - elapsed;
-
-                    // 帧率自适应：连续编码超时则降帧保流畅；持续宽裕则逐步回升到目标帧率
-                    if (_settings.AdaptiveFps)
-                    {
-                        if (elapsed > interval * 12 / 10) { slowSamples++; fastSamples = 0; }
-                        else if (elapsed < interval * 6 / 10) { fastSamples++; slowSamples = 0; }
-                        else { slowSamples = 0; fastSamples = 0; }
-                        if (slowSamples >= 5 && _adaptiveFps > 15)
-                        {
-                            _adaptiveFps = Math.Max(15, _adaptiveFps - 5);
-                            slowSamples = 0;
-                            Log("网络/编码吃紧，帧率自适应降至 " + _adaptiveFps + "fps");
-                        }
-                        else if (fastSamples >= 40 && _adaptiveFps < _fps)
-                        {
-                            _adaptiveFps = Math.Min(_fps, _adaptiveFps + 5);
-                            fastSamples = 0;
-                        }
-                    }
-                    else
-                    {
-                        _adaptiveFps = _fps;
-                    }
-
                     if (sleep > 0) Thread.Sleep((int)(sleep / 10000));
 
                     if ((DateTime.UtcNow - lastStat).TotalSeconds >= 1)
@@ -467,10 +442,11 @@ namespace iDisplaySender
             {
                 switch (mode)
                 {
-                    case CaptureMode.PrimaryScreen: return "主屏";
-                    case CaptureMode.SecondaryScreen: return "副屏";
+                    case CaptureMode.PrimaryScreen: return "仅主屏幕";
+                    case CaptureMode.ExtendedScreen: return "扩展屏";
                     case CaptureMode.Window: return "窗口";
-                    default: return "整个桌面";
+                    case CaptureMode.ViewOnly: return "仅投屏";
+                    default: return "仅主屏幕";
                 }
             }
 

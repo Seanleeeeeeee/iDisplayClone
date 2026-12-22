@@ -13,6 +13,7 @@ M = [
     ("IDProtocol.m", "sourcecode.c.objc"),
     ("IDDiscovery.m", "sourcecode.c.objc"),
     ("IDStreamClient.m", "sourcecode.c.objc"),
+    ("IDAudioPlayer.m", "sourcecode.c.objc"),
     ("IDH264Decoder.m", "sourcecode.c.objc"),
     ("IDVideoView.m", "sourcecode.c.objc"),
     ("IDDevicesViewController.m", "sourcecode.c.objc"),
@@ -23,13 +24,15 @@ H = [
     ("IDProtocol.h", "sourcecode.c.h"),
     ("IDDiscovery.h", "sourcecode.c.h"),
     ("IDStreamClient.h", "sourcecode.c.h"),
+    ("IDAudioPlayer.h", "sourcecode.c.h"),
     ("IDH264Decoder.h", "sourcecode.c.h"),
     ("IDVideoView.h", "sourcecode.c.h"),
     ("IDDevicesViewController.h", "sourcecode.c.h"),
     ("IDViewerViewController.h", "sourcecode.c.h"),
 ]
 FRAMEWORKS = ["UIKit", "Foundation", "VideoToolbox", "CoreMedia",
-              "CoreVideo", "QuartzCore", "ImageIO", "CoreImage", "AVFoundation"]
+              "CoreVideo", "QuartzCore", "ImageIO", "CoreImage", "AVFoundation",
+              "AudioToolbox"]
 
 file_ref = {}   # name -> id
 build_file = {} # name -> id
@@ -228,7 +231,7 @@ for cid, name, is_debug in [(debug_cfg, "Debug", True), (release_cfg, "Release",
     a("\t\t\t\tMTL_ENABLE_DEBUG_INFO = YES;")
     a("\t\t\t\tONLY_ACTIVE_ARCH = YES;" if is_debug else "\t\t\t\tONLY_ACTIVE_ARCH = NO;")
     a("\t\t\t\tSDKROOT = iphoneos;")
-    a("\t\t\t\tTARGETED_DEVICE_FAMILY = 2;")
+    a("\t\t\t\tTARGETED_DEVICE_FAMILY = \"1,2\";")  # 1=iPhone/iPod, 2=iPad：iOS 与 iPadOS 均可安装
     a("\t\t\t\tALWAYS_SEARCH_USER_PATHS = NO;")
     a("\t\t\t};")
     a(f"\t\t\tname = {name};")

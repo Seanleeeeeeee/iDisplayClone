@@ -7,6 +7,7 @@
 #import "IDH264Decoder.h"
 #import "IDVideoView.h"
 #import "IDProtocol.h"
+#import "IDAudioPlayer.h"
 #import <QuartzCore/QuartzCore.h>
 
 @interface IDViewerViewController () <IDStreamClientDelegate, IDH264DecoderDelegate, UIGestureRecognizerDelegate> {
@@ -14,6 +15,7 @@
     IDStreamClient *_client;
     IDH264Decoder *_decoder;
     IDVideoView *_videoView;
+    IDAudioPlayer *_audioPlayer;
     UILabel *_statusLabel;
     UIView *_topBar;
     UIButton *_disconnectBtn;
@@ -104,6 +106,7 @@
     [super viewWillDisappear:animated];
     [_client disconnect];
     [_decoder invalidate];
+    [_audioPlayer stop];
 }
 
 #pragma mark - 触摸回传（点击/拖动）
@@ -213,15 +216,28 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     }
 }
 
-- (void)streamClient:(id)client didConnectWithCodec:(NSString *)codec width:(int)w height:(int)h {
-    [self updateStatus:[NSString stringWithFormat:@"已连接 · %@ · %dx%d · 触摸控制已开启", codec, w, h]];
+- (void)streamClient:(id)client didConnectWithCodec:(NSString *)codec width:(int)w height:(int)h audio:(BOOL)audio {
+    [self updateStatus:[NSString stringWithFormat:@"已连接 · %@ · %dx%d · 触摸控制已开启%@", codec, w, h, audio ? @" · 声音开" : @""]];
     [_client sendTouchX:0.5 y:0.5 action:@"move" dx:0 dy:0]; // 触发一次光标同步
+
+    if (audio) {
+        if (!_audioPlayer) _audioPlayer = [[IDAudioPlayer alloc] init];
+        BOOL ok = [_audioPlayer startWithSampleRate:_client.audioRate channels:_client.audioChannels];
+        if (!ok) [self updateStatus:@"声音启动失败，视频不受影响"];
+    } else {
+        [_audioPlayer stop];
+    }
+}
+
+- (void)streamClient:(id)client didReceiveAudio:(NSData *)pcm sampleRate:(int)rate channels:(int)channels {
+    [_audioPlayer pushPCM:pcm];
 }
 
 - (void)streamClientDidDisconnect:(id)client reason:(NSString *)reason {
     [self updateStatus:[NSString stringWithFormat:@"断开: %@（自动重连中）", reason ?: @""]];
     [_videoView clear];
     [_decoder reset];
+    [_audioPlayer stop];
 }
 
 - (void)streamClient:(id)client status:(NSString *)status {

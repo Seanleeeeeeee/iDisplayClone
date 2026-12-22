@@ -101,6 +101,7 @@
             host.codecs = json[@"codecs"] ?: @[];
             host.ver = json[@"ver"] ?: @"";
             host.lastSeen = [NSDate date];
+            host.source = @"lan";
 
             BOOL isNew = (_hosts[ip] == nil);
             _hosts[ip] = host;
@@ -115,6 +116,10 @@
 }
 
 - (void)addManualHostWithIP:(NSString *)ip port:(int)port name:(NSString *)name {
+    [self addManualHostWithIP:ip port:port name:name source:@"manual"];
+}
+
+- (void)addManualHostWithIP:(NSString *)ip port:(int)port name:(NSString *)name source:(NSString *)source {
     if (!ip || ip.length == 0) return;
     IDHost *host = [[IDHost alloc] init];
     host.name = name.length ? name : @"手动主机";
@@ -122,9 +127,14 @@
     host.tcpPort = port > 0 ? port : ID_TCP_PORT;
     host.codecs = @[ @"h264", @"mjpeg" ];
     host.lastSeen = [NSDate date];
+    host.source = source.length ? source : @"manual";
     _hosts[ip] = host;
     if ([self.delegate respondsToSelector:@selector(discoveryDidFindHost:)])
         [self.delegate discoveryDidFindHost:host];
+}
+
+- (void)clearHosts {
+    [_hosts removeAllObjects];
 }
 
 - (void)fail:(NSString *)message {

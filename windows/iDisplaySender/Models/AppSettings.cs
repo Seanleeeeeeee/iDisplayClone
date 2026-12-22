@@ -6,9 +6,9 @@ namespace iDisplaySender
 {
     public enum CodecPreference { Auto, H264, Mjpeg }
     public enum QualityPreset { Smooth, Standard, HD, Ultra }
-    /// <summary>投屏内容来源：整个桌面 / 主屏 / 副屏 / 单个窗口。</summary>
-    public enum CaptureMode { FullDesktop, PrimaryScreen, SecondaryScreen, Window }
-    /// <summary>连接方式：自动发现（无线为主） / 有线直连（手动指定本机网卡 IP）。</summary>
+    /// <summary>投屏内容来源：仅主屏幕 / 扩展屏 / 窗口 / 仅投屏（整个桌面纯观看）。</summary>
+    public enum CaptureMode { PrimaryScreen, ExtendedScreen, Window, ViewOnly }
+    /// <summary>连接方式：无线连接（局域网发现+手动IP） / 有线连接（USB数据线）。</summary>
     public enum ConnectionMode { AutoDiscover, WiredDirect }
 
     [Serializable]
@@ -29,13 +29,12 @@ namespace iDisplaySender
         public bool AllowInput = true;
         public string LastTargetIp = "";
 
-        // ---- 新增：投屏源 / 声音 / 帧率自适应 / 有线直连 ----
-        public CaptureMode CaptureSource = CaptureMode.FullDesktop; // 投屏内容
-        public int CaptureIndex = 0;                                 // 副屏/窗口序号
+        // ---- 投屏源 / 声音 / 有线连接 ----
+        public CaptureMode CaptureSource = CaptureMode.PrimaryScreen; // 投屏内容
+        public int CaptureIndex = 0;                                 // 扩展屏/窗口序号
         public bool EnableAudio = false;                             // 声音投屏开关
-        public bool AdaptiveFps = true;                              // 帧率自适应
-        public ConnectionMode ConnectMode = ConnectionMode.AutoDiscover; // 连接模式
-        public string BindIp = "";                                   // 有线直连时绑定的本机网卡 IP
+        public ConnectionMode ConnectMode = ConnectionMode.AutoDiscover; // 连接模式（无线/有线）
+        public string BindIp = "";                                   // 有线连接时绑定的本机网卡 IP
 
         private static string SettingsPath
         {

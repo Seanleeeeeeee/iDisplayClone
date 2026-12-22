@@ -49,6 +49,7 @@ static void IDAppendLE64(NSMutableData *d, int64_t v) {
         @"screenW": @(w),
         @"screenH": @(h),
         @"codecs": @[ @"h264", @"mjpeg" ],
+        @"audio": @YES,   // 声明支持声音投屏（16kHz/单声道/16bit PCM）
         @"token": @""
     };
     return [self frameWithControl:d frameId:0];

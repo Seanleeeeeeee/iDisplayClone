@@ -18,6 +18,7 @@
 typedef NS_ENUM(uint8_t, IDFrameType) {
     IDFrameTypeH264    = 0x01,
     IDFrameTypeMjpeg   = 0x02,
+    IDFrameTypeAudio   = 0x03, // PCM 16bit 音频帧（可选）
     IDFrameTypeControl = 0x10
 };
 
