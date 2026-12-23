@@ -205,6 +205,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)_hosts.count) return;
     IDHost *host = _hosts[indexPath.row];
     [self openViewerWithHost:host];
 }

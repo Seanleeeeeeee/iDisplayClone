@@ -24,8 +24,7 @@
     NSString *_deviceName;
     NSString *_os;
     NSString *_transport;
-    NSTimer *_heartbeatTimer;
-    NSLock *_sendLock;
+    NSLock *_sendLock;   // 同时保护 _sock 的读写与关闭，避免竞态
     NSDate *_lastPong;
     int _retryDelay;
     uint32_t _controlFrameId;
@@ -46,11 +45,11 @@
         _sock = -1;
         _autoReconnect = YES;
         _sendLock = [[NSLock alloc] init];
-    _retryDelay = 1;
-    _audioRate = 16000;
-    _audioChannels = 1;
-    _closedByServer = NO;
-    _inputEnabled = YES;
+        _retryDelay = 1;
+        _audioRate = 16000;
+        _audioChannels = 1;
+        _closedByServer = NO;
+        _inputEnabled = YES;
     }
     return self;
 }
@@ -78,7 +77,7 @@
     [self performSelectorInBackground:@selector(connectionLoop) withObject:nil];
 }
 
-/// 后台线程：连接 -> 读循环 -> 断开 -> 指数退避重连
+/// 后台线程：连接 -> 读循环(含心跳) -> 断开 -> 指数退避重连
 - (void)connectionLoop {
     @autoreleasepool {
         while (_running) {
@@ -88,7 +87,9 @@
                 [self sleepWithBackoff];
                 continue;
             }
+            [_sendLock lock];
             _sock = fd;
+            [_sendLock unlock];
             _lastPong = [NSDate date];
             [self emitStatus:@"已连接，正在握手"];
 
@@ -98,9 +99,7 @@
                                                   transport:_transport];
             [self writeRaw:hello];
 
-            [self startHeartbeat];
-            [self readLoop];          // 阻塞直到断开
-            [self stopHeartbeat];
+            [self readLoop];          // 阻塞直到断开（内部周期性发送心跳）
             [self closeSocket];
 
             if (!_running || _closedByServer) break;
@@ -112,9 +111,9 @@
 }
 
 - (int)openSocketToHost:(NSString *)ip port:(int)port {
+    if (ip.length == 0) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    // TCP_NODELAY 降低延迟
     int nodelay = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
@@ -123,7 +122,7 @@
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     const char *ipc = [ip UTF8String];
-    if (inet_pton(AF_INET, ipc, &addr.sin_addr) <= 0) { close(fd); return -1; }
+    if (!ipc || inet_pton(AF_INET, ipc, &addr.sin_addr) <= 0) { close(fd); return -1; }
 
     // 3 秒连接超时（非阻塞 + select）
     int flags = fcntl(fd, F_GETFL, 0);
@@ -138,6 +137,10 @@
     getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &elen);
     if (soErr != 0) { close(fd); return -1; }
     fcntl(fd, F_SETFL, flags); // 恢复阻塞
+
+    // 接收超时 500ms：让读循环能周期性检查心跳，不需要后台线程 NSTimer/runloop
+    struct timeval rtv; rtv.tv_sec = 0; rtv.tv_usec = 500000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
     return fd;
 }
 
@@ -150,7 +153,19 @@
 
 - (void)readLoop {
     uint8_t headerBuf[ID_FRAME_HEADER_SIZE];
-    while (_running && _sock >= 0) {
+    NSDate *lastPing = [NSDate date];
+    while (_running) {
+        // 心跳检查（后台线程无 runloop，直接内联，避免 NSTimer 失效或跨线程竞态）
+        NSDate *now = [NSDate date];
+        if ([now timeIntervalSinceDate:_lastPong] > 6.0) {
+            [self emitStatus:@"心跳超时，重连中"];
+            break;
+        }
+        if ([now timeIntervalSinceDate:lastPing] >= 2.0) {
+            lastPing = now;
+            [self sendControl:@{ @"cmd": @"ping", @"t": @([IDProtocol nowMs]) }];
+        }
+
         if (![self readExact:headerBuf length:ID_FRAME_HEADER_SIZE]) break;
 
         IDFrameHeader fh;
@@ -178,14 +193,20 @@
     }
 }
 
-/// 精确读取 length 字节，连接关闭/中断返回 NO
+/// 精确读取 length 字节；EAGAIN/EINTR 时继续等待，连接关闭/中断返回 NO
 - (BOOL)readExact:(void *)buf length:(NSUInteger)length {
     uint8_t *p = (uint8_t *)buf;
     NSUInteger got = 0;
-    while (got < length && _running && _sock >= 0) {
-        ssize_t n = recv(_sock, p + got, length - got, 0);
-        if (n <= 0) return NO;
-        got += (NSUInteger)n;
+    while (got < length && _running) {
+        [_sendLock lock];
+        int fd = _sock;
+        [_sendLock unlock];
+        if (fd < 0) return NO;
+        ssize_t n = recv(fd, p + got, length - got, 0);
+        if (n > 0) { got += (NSUInteger)n; continue; }
+        if (n == 0) return NO;
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+        return NO;
     }
     return got == length;
 }
@@ -233,36 +254,10 @@
     }
 }
 
-#pragma mark - 心跳
-
-- (void)startHeartbeat {
-    _lastPong = [NSDate date];
-    _heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
-                                                       target:self
-                                                     selector:@selector(heartbeatTick)
-                                                     userInfo:nil
-                                                      repeats:YES];
-}
-
-- (void)heartbeatTick {
-    if (!_running || _sock < 0) return;
-    double idle = [[NSDate date] timeIntervalSinceDate:_lastPong];
-    if (idle > 6.0) {
-        [self emitStatus:@"心跳超时，重连中"];
-        [self closeSocket];
-        return;
-    }
-    [self sendControl:@{ @"cmd": @"ping", @"t": @([IDProtocol nowMs]) }];
-}
-
-- (void)stopHeartbeat {
-    if (_heartbeatTimer) { [_heartbeatTimer invalidate]; _heartbeatTimer = nil; }
-}
-
 #pragma mark - 发送
 
 - (void)sendControl:(NSDictionary *)dict {
-    if (_sock < 0) return;
+    if (!_running) return;
     NSData *frame = [IDProtocol frameWithControl:dict frameId:_controlFrameId++];
     [self writeRaw:frame];
 }
@@ -276,11 +271,12 @@
 
 - (void)writeRaw:(NSData *)data {
     [_sendLock lock];
-    if (_sock >= 0) {
+    int fd = _sock;
+    if (fd >= 0) {
         const uint8_t *p = data.bytes;
         NSUInteger total = data.length, sent = 0;
         while (sent < total) {
-            ssize_t n = send(_sock, p + sent, total - sent, 0);
+            ssize_t n = send(fd, p + sent, total - sent, 0);
             if (n <= 0) break;
             sent += (NSUInteger)n;
         }
@@ -300,13 +296,14 @@
 }
 
 - (void)closeSocket {
+    [_sendLock lock];
     if (_sock >= 0) { close(_sock); _sock = -1; }
+    [_sendLock unlock];
     _connected = NO;
 }
 
 - (void)disconnect {
     _running = NO;
-    [self stopHeartbeat];
     [self closeSocket];
     [self emitDisconnect:@"已断开"];
 }

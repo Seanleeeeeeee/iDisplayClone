@@ -164,10 +164,13 @@ static NSData *IDPackAVCC(NSArray *nals) {
     if (st != noErr) { [_lock unlock]; return NO; }
 
     CMSampleBufferRef sampleBuf = NULL;
-    CMTime ts = CMTimeMake([IDProtocol nowMs], 1000);
+    // 一帧 H.264 访问单元作为单个 CMSampleBuffer 样本送入解码器；
+    // numSamples 必须与 numSampleSizeEntries / sampleSizeArray 匹配，
+    // 否则 iOS 8 上会构造出非法 sample buffer 导致 VideoToolbox 崩溃。
+    size_t sampleSize = avcc.length;
     st = CMSampleBufferCreate(kCFAllocatorDefault,
                               blockBuf, true, NULL, NULL,
-                              _formatDesc, frameNals.count, 0, NULL, 0, NULL,
+                              _formatDesc, 1, 0, NULL, 1, &sampleSize,
                               &sampleBuf);
     CFRelease(blockBuf);
     if (st != noErr) { [_lock unlock]; return NO; }

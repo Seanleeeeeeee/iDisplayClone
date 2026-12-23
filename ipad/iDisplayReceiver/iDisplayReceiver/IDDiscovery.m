@@ -20,6 +20,7 @@
     NSTimer *_probeTimer;
     NSTimer *_peerTimer;
     NSMutableDictionary *_hosts; // ip -> IDHost
+    NSLock *_hostLock;           // 保护 _hosts（后台 recvfrom 线程与 UI 主线程并发访问）
 }
 @end
 
@@ -29,6 +30,7 @@
     self = [super init];
     if (self) {
         _hosts = [NSMutableDictionary dictionary];
+        _hostLock = [[NSLock alloc] init];
         _listenSock = -1;
         _sendSock = -1;
         _broadcastMode = @"wireless";
@@ -79,7 +81,7 @@
 }
 
 - (void)sendPeerBeacon {
-    if (!_running || _sendSock < 0) return;
+    if (!_running) return;
     NSString *name = [[UIDevice currentDevice] name] ?: @"iPhone/iPad";
     NSString *os = [UIDevice currentDevice].systemVersion ?: @"";
     NSString *mode = _broadcastMode.length ? _broadcastMode : @"wireless";
@@ -98,57 +100,85 @@
     dest.sin_family = AF_INET;
     dest.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     dest.sin_port = htons(ID_UDP_PORT);
-    sendto(_sendSock, data.bytes, data.length, 0, (struct sockaddr *)&dest, sizeof(dest));
+    [_hostLock lock];
+    int fd = _sendSock;
+    if (fd >= 0) sendto(fd, data.bytes, data.length, 0, (struct sockaddr *)&dest, sizeof(dest));
+    [_hostLock unlock];
 }
 
 - (void)sendProbe {
-    if (!_running || _sendSock < 0) return;
+    if (!_running) return;
     const char *msg = "{\"m\":\"probe\",\"v\":1}";
     struct sockaddr_in dest;
     memset(&dest, 0, sizeof(dest));
     dest.sin_family = AF_INET;
     dest.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     dest.sin_port = htons(ID_UDP_PORT);
-    sendto(_sendSock, msg, strlen(msg), 0, (struct sockaddr *)&dest, sizeof(dest));
+    [_hostLock lock];
+    int fd = _sendSock;
+    if (fd >= 0) sendto(fd, msg, strlen(msg), 0, (struct sockaddr *)&dest, sizeof(dest));
+    [_hostLock unlock];
 }
 
 - (void)receiveLoop {
     @autoreleasepool {
         uint8_t buf[2048];
-        while (_running && _listenSock >= 0) {
-            struct sockaddr_in from;
-            socklen_t fromLen = sizeof(from);
-            ssize_t n = recvfrom(_listenSock, buf, sizeof(buf), 0,
-                                 (struct sockaddr *)&from, &fromLen);
-            if (n <= 0) continue;
+        while (_running) {
+            @autoreleasepool {
+                [_hostLock lock];
+                int listenFd = _listenSock;
+                [_hostLock unlock];
+                if (listenFd < 0) break;
 
-            NSData *data = [NSData dataWithBytes:buf length:(NSUInteger)n];
-            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if (!json || ![json[@"m"] isEqualToString:@"beacon"]) continue;
+                struct sockaddr_in from;
+                socklen_t fromLen = sizeof(from);
+                ssize_t n = recvfrom(listenFd, buf, sizeof(buf), 0,
+                                     (struct sockaddr *)&from, &fromLen);
+                if (n <= 0) {
+                    if (!_running) break;
+                    continue;
+                }
 
-            char ipStr[INET_ADDRSTRLEN] = {0};
-            inet_ntop(AF_INET, &from.sin_addr, ipStr, sizeof(ipStr));
-            NSString *ip = [NSString stringWithUTF8String:ipStr];
+                NSData *data = [NSData dataWithBytes:buf length:(NSUInteger)n];
+                id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                if (![obj isKindOfClass:[NSDictionary class]]) continue;
+                NSDictionary *json = (NSDictionary *)obj;
+                if (![json[@"m"] isEqualToString:@"beacon"]) continue;
 
-            IDHost *host = [[IDHost alloc] init];
-            host.name = json[@"name"] ?: @"Windows 主机";
-            host.hostDesc = json[@"host"] ?: @"";
-            host.ip = ip;
-            host.tcpPort = json[@"tcp"] ? [json[@"tcp"] intValue] : ID_TCP_PORT;
-            host.codecs = json[@"codecs"] ?: @[];
-            host.ver = json[@"ver"] ?: @"";
-            host.lastSeen = [NSDate date];
-            host.source = @"lan";
-            host.usbReady = [json[@"usb"] respondsToSelector:@selector(boolValue)]
-                ? [json[@"usb"] boolValue] : NO;
+                char ipStr[INET_ADDRSTRLEN] = {0};
+                inet_ntop(AF_INET, &from.sin_addr, ipStr, sizeof(ipStr));
+                NSString *ip = [NSString stringWithUTF8String:ipStr];
+                if (ip.length == 0) continue;
 
-            BOOL isNew = (_hosts[ip] == nil);
-            _hosts[ip] = host;
-            if (isNew) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if ([self.delegate respondsToSelector:@selector(discoveryDidFindHost:)])
-                        [self.delegate discoveryDidFindHost:host];
-                });
+                IDHost *host = [[IDHost alloc] init];
+                host.name = json[@"name"] ?: @"Windows 主机";
+                host.hostDesc = json[@"host"] ?: @"";
+                host.ip = ip;
+                id tcpVal = json[@"tcp"];
+                host.tcpPort = [tcpVal respondsToSelector:@selector(intValue)]
+                    ? [tcpVal intValue] : ID_TCP_PORT;
+                if (host.tcpPort <= 0 || host.tcpPort > 65535) host.tcpPort = ID_TCP_PORT;
+                host.codecs = [json[@"codecs"] isKindOfClass:[NSArray class]] ? json[@"codecs"] : @[];
+                host.ver = json[@"ver"] ?: @"";
+                host.lastSeen = [NSDate date];
+                host.source = @"lan";
+                host.usbReady = [json[@"usb"] respondsToSelector:@selector(boolValue)]
+                    ? [json[@"usb"] boolValue] : NO;
+
+                BOOL isNew = NO;
+                [_hostLock lock];
+                if (_running && _hosts[ip] == nil) {
+                    _hosts[ip] = host;
+                    isNew = YES;
+                }
+                [_hostLock unlock];
+
+                if (isNew) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if ([self.delegate respondsToSelector:@selector(discoveryDidFindHost:)])
+                            [self.delegate discoveryDidFindHost:host];
+                    });
+                }
             }
         }
     }
@@ -167,13 +197,17 @@
     host.codecs = @[ @"h264", @"mjpeg" ];
     host.lastSeen = [NSDate date];
     host.source = source.length ? source : @"manual";
+    [_hostLock lock];
     _hosts[ip] = host;
+    [_hostLock unlock];
     if ([self.delegate respondsToSelector:@selector(discoveryDidFindHost:)])
         [self.delegate discoveryDidFindHost:host];
 }
 
 - (void)clearHosts {
+    [_hostLock lock];
     [_hosts removeAllObjects];
+    [_hostLock unlock];
 }
 
 - (void)fail:(NSString *)message {
@@ -187,8 +221,10 @@
     _running = NO;
     if (_probeTimer) { [_probeTimer invalidate]; _probeTimer = nil; }
     if (_peerTimer) { [_peerTimer invalidate]; _peerTimer = nil; }
+    [_hostLock lock];
     if (_listenSock >= 0) { close(_listenSock); _listenSock = -1; }
     if (_sendSock >= 0) { close(_sendSock); _sendSock = -1; }
+    [_hostLock unlock];
 }
 
 - (void)dealloc { [self stop]; }

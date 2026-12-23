@@ -4,15 +4,12 @@
 
 #import "IDVideoView.h"
 #import <QuartzCore/QuartzCore.h>
-#import <ImageIO/ImageIO.h>
 #import <CoreVideo/CoreVideo.h>
-#import <CoreImage/CoreImage.h>
 #import <libkern/OSAtomic.h>
 
 @interface IDVideoView () {
     CALayer *_videoLayer;
-    CVPixelBufferRef _lastBuffer;
-    volatile int64_t _frameSeq;
+    volatile int32_t _frameSeq; // 32 位原子量：兼容 32 位 armv7（iPad mini 1 / iOS 8.4.1）
 }
 @end
 
@@ -28,7 +25,7 @@
         _videoLayer.contentsGravity = kCAGravityResizeAspect; // 保持比例，避免拉伸
         _videoLayer.backgroundColor = [UIColor blackColor].CGColor;
         [self.layer addSublayer:_videoLayer];
-        _lastBuffer = NULL;
+        _frameSeq = 0;
     }
     return self;
 }
@@ -38,24 +35,41 @@
     _videoLayer.frame = self.bounds;
 }
 
-- (void)displayPixelBuffer:(CVPixelBufferRef)pixelBuffer {
-    if (!pixelBuffer) return;
-    // 复用 CIContext（每帧新建代价极高，易造成解码回调积压、画面几秒后停住）
-    static CIContext *sharedCtx = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ sharedCtx = [CIContext contextWithOptions:nil]; });
-    CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
-    if (!ciImage) return;
+/// 直接从 BGRA CVPixelBuffer 拷贝生成 CGImage：
+/// 不依赖 CIContext / EAGL 上下文，可在 VideoToolbox 解码回调线程安全运行（iOS 8+ 兼容）。
+- (UIImage *)imageFromPixelBuffer:(CVPixelBufferRef)pixelBuffer {
+    if (!pixelBuffer) return nil;
+    CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+    void *base = CVPixelBufferGetBaseAddress(pixelBuffer);
+    size_t width = CVPixelBufferGetWidth(pixelBuffer);
+    size_t height = CVPixelBufferGetHeight(pixelBuffer);
+    size_t bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer);
+    OSType format = CVPixelBufferGetPixelFormatType(pixelBuffer);
 
-    CGImageRef cgImage = [sharedCtx createCGImage:ciImage
-                                         fromRect:CGRectMake(0, 0,
-                                                 CVPixelBufferGetWidth(pixelBuffer),
-                                                 CVPixelBufferGetHeight(pixelBuffer))];
-    if (!cgImage) return;
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGBitmapInfo bitmapInfo = kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst;
+    if (format != kCVPixelFormatType_32BGRA) {
+        // 非 BGRA 像素格式：退化为 32BGRA 行缓冲，防止颜色错乱
+        bitmapInfo = kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipLast;
+    }
+    CGContextRef ctx = base
+        ? CGBitmapContextCreate(base, width, height, 8, bytesPerRow, colorSpace, bitmapInfo)
+        : NULL;
+    CGImageRef cgImage = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+    if (ctx) CGContextRelease(ctx);
+    CGColorSpaceRelease(colorSpace);
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
 
+    if (!cgImage) return nil;
     UIImage *image = [UIImage imageWithCGImage:cgImage];
     CGImageRelease(cgImage);
-    [self renderLatestImage:image];
+    return image;
+}
+
+- (void)displayPixelBuffer:(CVPixelBufferRef)pixelBuffer {
+    if (!pixelBuffer) return;
+    UIImage *image = [self imageFromPixelBuffer:pixelBuffer];
+    if (image) [self renderLatestImage:image];
 }
 
 - (void)displayJPEG:(NSData *)jpegData {
@@ -67,9 +81,9 @@
 
 /// 只渲染最新帧，丢弃主线程队列中过期帧，避免高帧率下积压导致画面停滞
 - (void)renderLatestImage:(UIImage *)image {
-    int64_t seq = OSAtomicIncrement64(&_frameSeq);
+    int32_t seq = OSAtomicIncrement32(&_frameSeq);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (OSAtomicAdd64(0, &_frameSeq) != seq) return;
+        if (OSAtomicAdd32(0, &_frameSeq) != seq) return;
         [self setImageOnLayer:image];
     });
 }
@@ -89,10 +103,6 @@
     [CATransaction setDisableActions:YES];
     _videoLayer.contents = nil;
     [CATransaction commit];
-}
-
-- (void)dealloc {
-    if (_lastBuffer) CVPixelBufferRelease(_lastBuffer);
 }
 
 @end

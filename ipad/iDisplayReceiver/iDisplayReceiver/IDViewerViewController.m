@@ -9,6 +9,7 @@
 #import "IDProtocol.h"
 #import "IDAudioPlayer.h"
 #import <QuartzCore/QuartzCore.h>
+#import <math.h>
 
 @interface IDViewerViewController () <IDStreamClientDelegate, IDH264DecoderDelegate, UIGestureRecognizerDelegate> {
     IDHost *_host;
