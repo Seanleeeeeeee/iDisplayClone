@@ -57,7 +57,11 @@ namespace iDisplaySender
         private string BuildBeacon()
         {
             // 手写 JSON 避免对 System.Web 的依赖
-            bool usbReady = UsbDeviceMonitor.Instance.IsAppleDeviceConnected;
+            // 有线模式下只有 USB 网络共享就绪才标 usb:true，避免无线 beacon 被误认为有线设备
+            bool wiredMode = _settings.ConnectMode == ConnectionMode.WiredDirect;
+            bool usbReady = wiredMode &&
+                            UsbDeviceMonitor.Instance.IsAppleDeviceConnected &&
+                            UsbDeviceMonitor.IsUsbNetworkReady;
             return "{\"m\":\"beacon\",\"v\":1,\"name\":" + Json(_settings.DeviceName) +
                    ",\"host\":" + Json(_hostDesc) +
                    ",\"tcp\":" + _settings.TcpPort +
@@ -116,12 +120,20 @@ namespace iDisplaySender
                     string msg = Encoding.UTF8.GetString(data);
                     if (msg.Contains("\"probe\""))
                     {
+                        // 有线模式只通过 USB 网卡应答，避免 iPad 在无线模式下把本机误认成有线设备
+                        if (_settings.ConnectMode == ConnectionMode.WiredDirect &&
+                            !IsUsbNetworkEndpoint(remote.Address))
+                            continue;
                         byte[] reply = Encoding.UTF8.GetBytes(BuildBeacon());
                         _listener.Send(reply, reply.Length, remote);
                         Log("发现请求来自 " + remote.Address);
                     }
                     else if (msg.Contains("\"peer\""))
                     {
+                        // 有线模式只接受来自 USB 网络共享网卡的接收端公告
+                        if (_settings.ConnectMode == ConnectionMode.WiredDirect &&
+                            !IsUsbNetworkEndpoint(remote.Address))
+                            continue;
                         string name = ExtractJsonString(msg, "name");
                         string os = ExtractJsonString(msg, "os");
                         string mode = ExtractJsonString(msg, "mode");
@@ -136,7 +148,7 @@ namespace iDisplaySender
             }
         }
 
-        /// <summary>USB 设备插入或切换有线模式时立即在全部网卡上广播 beacon + probe，无需等待下个周期。</summary>
+        /// <summary>USB 设备插入或切换有线模式时立即在 USB 网卡上广播 beacon + probe。</summary>
         public void NotifyUsbAttached()
         {
             try
@@ -144,7 +156,9 @@ namespace iDisplaySender
                 if (_broadcaster == null) _broadcaster = new UdpClient { EnableBroadcast = true };
                 byte[] beacon = Encoding.UTF8.GetBytes(BuildBeacon());
                 byte[] probe = Encoding.UTF8.GetBytes("{\"m\":\"probe\",\"v\":1,\"mode\":\"wired\"}");
-                foreach (IPEndPoint ep in BroadcastEndpoints())
+                List<IPEndPoint> eps = _settings.ConnectMode == ConnectionMode.WiredDirect
+                    ? UsbBroadcastEndpoints() : BroadcastEndpoints();
+                foreach (IPEndPoint ep in eps)
                 {
                     try
                     {
@@ -153,7 +167,9 @@ namespace iDisplaySender
                     }
                     catch { }
                 }
-                Log("已向所有网卡发送有线设备探测（自动识别，无需输入 IP）");
+                Log(eps.Count > 0
+                    ? "已向 USB 网络共享网卡发送有线探测（自动识别，无需输入 IP）"
+                    : "USB 网络共享网卡未就绪：请在 iPad 上点「信任此电脑」并确认已安装 Apple Mobile Device USB 驱动");
             }
             catch (Exception ex) { Log("有线探测异常: " + ex.Message); }
         }
@@ -188,6 +204,58 @@ namespace iDisplaySender
             return list;
         }
 
+        /// <summary>只返回 USB 网络共享网卡（Apple Mobile Device Ethernet）的子网广播地址。</summary>
+        private static List<IPEndPoint> UsbBroadcastEndpoints()
+        {
+            List<IPEndPoint> list = new List<IPEndPoint>();
+            IPAddress usb = UsbDeviceMonitor.UsbNetworkAddress;
+            if (usb == null) return list;
+            try
+            {
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address == null || !ua.Address.Equals(usb) || ua.IPv4Mask == null) continue;
+                        byte[] ip = usb.GetAddressBytes();
+                        byte[] mask = ua.IPv4Mask.GetAddressBytes();
+                        byte[] bc = new byte[4];
+                        for (int i = 0; i < 4; i++) bc[i] = (byte)((ip[i] & mask[i]) | (~mask[i] & 0xFF));
+                        list.Add(new IPEndPoint(new IPAddress(bc), Protocol.UdpPort));
+                        break;
+                    }
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        /// <summary>判断远端 IP 是否属于 USB 网络共享网卡所在子网。</summary>
+        private static bool IsUsbNetworkEndpoint(IPAddress remote)
+        {
+            IPAddress usb = UsbDeviceMonitor.UsbNetworkAddress;
+            if (usb == null || remote == null) return false;
+            try
+            {
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address == null || !ua.Address.Equals(usb) || ua.IPv4Mask == null) continue;
+                        byte[] ip = usb.GetAddressBytes(), mask = ua.IPv4Mask.GetAddressBytes(), r = remote.GetAddressBytes();
+                        if (r.Length != 4) return false;
+                        for (int i = 0; i < 4; i++)
+                            if ((ip[i] & mask[i]) != (r[i] & mask[i])) return false;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private void BeaconLoop()
         {
             while (_running)
@@ -199,7 +267,9 @@ namespace iDisplaySender
                         _broadcaster = new UdpClient { EnableBroadcast = true };
                     }
                     byte[] data = Encoding.UTF8.GetBytes(BuildBeacon());
-                    foreach (IPEndPoint ep in BroadcastEndpoints())
+                    List<IPEndPoint> eps = _settings.ConnectMode == ConnectionMode.WiredDirect
+                        ? UsbBroadcastEndpoints() : BroadcastEndpoints();
+                    foreach (IPEndPoint ep in eps)
                     {
                         try { _broadcaster.Send(data, data.Length, ep); }
                         catch { }

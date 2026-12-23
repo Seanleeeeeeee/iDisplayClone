@@ -247,9 +247,13 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     NSString *adaptive = _client.adaptive ? @" · 网络自适应" : @"";
     BOOL secondOnly = [mode isEqualToString:@"仅第二屏幕投屏"];
     _controlEnabled = _client.inputEnabled; // 熄屏等模式下同样由电脑端「更多设置」决定，且不唤醒电脑屏幕
-    [self updateStatus:[NSString stringWithFormat:@"投屏运行中 · %@%@%@%@", mode,
-                        secondOnly ? @"（电脑已熄屏，触控不唤醒）" : @"",
-                        audio ? @" · 声音开" : @"", _controlEnabled ? @"" : @" · 仅观看"]];
+    if (_client.notice.length > 0) {
+        [self updateStatus:_client.notice]; // 扩展桌面未就绪等异常明确提示，避免纯黑屏无说明
+    } else {
+        [self updateStatus:[NSString stringWithFormat:@"投屏运行中 · %@%@%@%@", mode,
+                            secondOnly ? @"（电脑已熄屏，触控不唤醒）" : @"",
+                            audio ? @" · 声音开" : @"", _controlEnabled ? @"" : @" · 仅观看"]];
+    }
     _infoBase = [NSString stringWithFormat:@"%dx%d · %@%@", w, h, codec, adaptive];
     [self updateInfo:[_infoBase stringByAppendingFormat:@" · 触摸%@", _controlEnabled ? @"开" : @"关"]];
     [self setDotColor:[UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0]];

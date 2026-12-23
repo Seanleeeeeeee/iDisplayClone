@@ -34,6 +34,7 @@
     NSString *_serverMode;
     BOOL _adaptive;
     BOOL _inputEnabled;
+    NSString *_notice;
 }
 @end
 
@@ -60,6 +61,7 @@
 - (NSString *)serverMode { return _serverMode; }
 - (BOOL)adaptive { return _adaptive; }
 - (BOOL)inputEnabled { return _inputEnabled; }
+- (NSString *)notice { return _notice; }
 
 #pragma mark - 连接生命周期
 
@@ -232,6 +234,7 @@
         _serverMode = msg[@"mode"] ?: @"仅电脑屏幕";
         _adaptive = msg[@"adaptive"] ? [msg[@"adaptive"] boolValue] : NO;
         _inputEnabled = msg[@"input"] ? [msg[@"input"] boolValue] : YES;
+        _notice = msg[@"msg"] ?: nil;
         [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d%@%@", codec, w, h,
                           audio ? @" · 声音" : @"", _inputEnabled ? @"" : @" · 仅观看"]];
         if ([self.delegate respondsToSelector:@selector(streamClient:didConnectWithCodec:width:height:audio:)])

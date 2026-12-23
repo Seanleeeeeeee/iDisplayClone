@@ -161,9 +161,11 @@
                 host.codecs = [json[@"codecs"] isKindOfClass:[NSArray class]] ? json[@"codecs"] : @[];
                 host.ver = json[@"ver"] ?: @"";
                 host.lastSeen = [NSDate date];
-                host.source = @"lan";
                 host.usbReady = [json[@"usb"] respondsToSelector:@selector(boolValue)]
                     ? [json[@"usb"] boolValue] : NO;
+                // 只有 Windows 明确标记 usb:true（USB 网络共享链路）才归类为有线设备，
+                // 避免同一 WiFi 下的 Windows 主机出现在「有线连接」列表里。
+                host.source = host.usbReady ? @"usb" : @"lan";
 
                 BOOL isNew = NO;
                 [_hostLock lock];

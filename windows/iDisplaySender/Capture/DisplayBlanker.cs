@@ -88,6 +88,7 @@ namespace iDisplaySender
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
         private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
         private const uint SMTO_ABORTIFHUNG = 0x0002;
+        private const uint SMTO_NOTIMEOUTIFNOTHUNG = 0x0008;
         [DllImport("kernel32.dll", CharSet = CharSet.Auto)] private static extern IntPtr GetModuleHandle(string lpModuleName);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint idThread, uint Msg,
@@ -99,6 +100,7 @@ namespace iDisplaySender
         private DateTime _holdUntil = DateTime.MinValue;
         private DateTime _pendingWakeAt = DateTime.MinValue;
         private bool _pendingWake;
+        private DateTime _confirmOffAt = DateTime.MinValue; // 熄屏后短暂补发一次，防止个别窗口漏收
         private Thread _watchThread;
 
         public bool Active { get { lock (_sync) return _active; } }
@@ -117,6 +119,7 @@ namespace iDisplaySender
                 EnsureHooks();
                 SetMonitorPower(false);
                 _powerOff = true;
+                _confirmOffAt = DateTime.UtcNow.AddMilliseconds(250);
                 if (_watchThread == null || !_watchThread.IsAlive)
                 {
                     _watchThread = new Thread(WatchLoop) { IsBackground = true, Name = "DisplayBlankWatch" };
@@ -178,10 +181,17 @@ namespace iDisplaySender
                             _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
                         }
                     }
+                    else if (_powerOff && _confirmOffAt != DateTime.MinValue &&
+                             DateTime.UtcNow >= _confirmOffAt)
+                    {
+                        _confirmOffAt = DateTime.MinValue;
+                        SetMonitorPower(false); // 幂等补发，确保物理屏真实断电
+                    }
                     else if (!_powerOff && DateTime.UtcNow >= _holdUntil)
                     {
                         SetMonitorPower(false);
                         _powerOff = true;
+                        _confirmOffAt = DateTime.UtcNow.AddMilliseconds(250);
                     }
                 }
             }
@@ -224,7 +234,8 @@ namespace iDisplaySender
             if (nCode >= 0)
             {
                 KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-                bool injected = (info.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+                bool injected = (info.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0 ||
+                                InputInjector.IsTouchMagic(info.dwExtraInfo);
                 if (!injected && _current != null)
                     ThreadPool.QueueUserWorkItem(delegate(object s)
                     {
@@ -269,8 +280,10 @@ namespace iDisplaySender
         }
 
         /// <summary>
-        /// 控制显示器电源：只熄/亮物理显示器，跳过虚拟扩展显示器，
-        /// 保证「仅第二屏幕投屏」时主屏真实熄屏而接收端画面与采集不受影响。
+        /// 控制显示器电源：向所有顶层窗口广播 WM_SYSCOMMAND/SC_MONITORPOWER。
+        /// 这是 Windows 标准熄屏方式（由系统默认窗口过程真正执行显示器断电）；
+        /// 之前逐个窗口发送的方式会被部分窗口吞掉导致「仅第二屏幕投屏」不熄屏。
+        /// 虚拟显示器（IddCx）不受物理显示器电源命令影响，因此接收端画面仍正常采集。
         /// </summary>
         public static void SetMonitorPower(bool on)
         {
@@ -278,46 +291,9 @@ namespace iDisplaySender
             {
                 IntPtr state = on ? new IntPtr(-1) : new IntPtr(2); // -1=开启, 2=关闭
                 IntPtr msgResult;
-                int sent = 0;
-                List<string> physical = new List<string>();
-                foreach (Screen s in Screen.AllScreens)
-                {
-                    if (!VirtualDisplayManager.IsVirtualMonitor(s.DeviceName))
-                        physical.Add(s.DeviceName);
-                }
-                if (physical.Count == 0)
-                {
-                    SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
-                                       new IntPtr((int)SC_MONITORPOWER), state,
-                                       SMTO_ABORTIFHUNG, 200, out msgResult);
-                    return;
-                }
-                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
-                {
-                    if (!IsWindowVisible(hWnd)) return true;
-                    IntPtr monitor = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
-                    if (monitor == IntPtr.Zero) return true;
-                    MONITORINFOEX mi = new MONITORINFOEX();
-                    mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFOEX));
-                    if (!GetMonitorInfo(monitor, ref mi)) return true;
-                    foreach (string name in physical)
-                    {
-                        if (string.Equals(name, mi.szDevice, StringComparison.OrdinalIgnoreCase))
-                        {
-                            SendMessageTimeout(hWnd, WM_SYSCOMMAND, new IntPtr((int)SC_MONITORPOWER),
-                                               state, SMTO_ABORTIFHUNG, 200, out msgResult);
-                            sent++;
-                            break;
-                        }
-                    }
-                    return sent < physical.Count * 3; // 每块物理屏最多找 3 个窗口，避免广播式开销
-                }, IntPtr.Zero);
-                if (sent == 0)
-                {
-                    SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
-                                       new IntPtr((int)SC_MONITORPOWER), state,
-                                       SMTO_ABORTIFHUNG, 200, out msgResult);
-                }
+                SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
+                                   new IntPtr((int)SC_MONITORPOWER), state,
+                                   SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 1000, out msgResult);
             }
             catch { }
         }

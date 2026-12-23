@@ -297,6 +297,12 @@ namespace iDisplaySender
                     ack.Mode = CaptureSourceName(_settings.CaptureSource);
                     ack.Adaptive = _settings.AdaptiveQuality;
                     ack.Input = _allowInput;
+                    if (_settings.CaptureSource == CaptureMode.Extend &&
+                        VirtualDisplayManager.FindTargetScreen() == null)
+                    {
+                        ack.Msg = "扩展桌面尚未就绪：" + VirtualDisplayManager.LastStatus +
+                                  "；接收端暂不显示画面，请在电脑端完成 UAC 授权或重启电脑后重选「扩展」";
+                    }
 
                     // 「仅第二屏幕投屏」：电脑显示器真实熄屏，接收端显示整个屏幕；触摸不唤醒，仅硬件键鼠唤醒
                     if (_settings.CaptureSource == CaptureMode.SecondScreenOnly)

@@ -212,6 +212,19 @@ namespace iDisplaySender
                 string adapter = FindVirtualAdapter();
                 log("MttVDD 显示适配器: " + (adapter ?? "尚未枚举"));
 
+                if (string.IsNullOrEmpty(adapter))
+                {
+                    // WUDFRd 反射器加载失败时，所有 UMDF 虚拟显示驱动都无法枚举；
+                    // 以管理员身份重启反射器服务再重新触发设备枚举。
+                    log("UMDF 反射器未枚举出虚拟显示适配器，尝试重启 WUDFRd 服务...");
+                    RunProcess("sc.exe", "stop WUDFRd", 10000);
+                    RunProcess("sc.exe", "start WUDFRd", 10000);
+                    Thread.Sleep(1500);
+                    RunProcess(pnputil, "/restart-device \"ROOT\\MTTVDD\\0000\"", 30000);
+                    adapter = FindVirtualAdapter();
+                    log("重启 WUDFRd 后 MttVDD 显示适配器: " + (adapter ?? "尚未枚举"));
+                }
+
                 // 等待 IddCx 枚举出新的显示器目标
                 for (int i = 0; i < 40; i++)
                 {
@@ -223,8 +236,8 @@ namespace iDisplaySender
                 Screen s = FindTargetScreen();
                 result = s != null
                     ? "OK|虚拟扩展屏已就绪 " + s.Bounds.Width + "x" + s.Bounds.Height + " @" + s.Bounds.X + "," + s.Bounds.Y
-                    : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器（适配器=" + (adapter ?? "无") +
-                      "，拓扑返回=" + cfgHr + "），请在「显示设置」中启用该虚拟显示器或重启电脑";
+                    : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器（" + DiagnoseWudfFailure(adapter, cfgHr) +
+                      "）；请重启电脑，或以管理员运行 sfc /scannow 修复系统 UMDF 组件";
             }
             catch (Exception ex)
             {
@@ -245,6 +258,30 @@ namespace iDisplaySender
                 case 87: return " / ERROR_INVALID_PARAMETER（硬件 ID 或 INF 不匹配）";
                 default: return "";
             }
+        }
+
+        /// <summary>从系统 PnP 事件定位虚拟显示枚举失败原因（区分系统 UMDF 反射器故障与单个驱动故障）。</summary>
+        private static string DiagnoseWudfFailure(string adapter, int cfgHr)
+        {
+            try
+            {
+                using (EventLog sys = new EventLog("System"))
+                {
+                    for (int i = sys.Entries.Count - 1; i >= Math.Max(0, sys.Entries.Count - 200); i--)
+                    {
+                        EventLogEntry e = sys.Entries[i];
+                        if (e.EventID != 219 || e.TimeGenerated < DateTime.Now.AddMinutes(-10)) continue;
+                        string msg = e.Message ?? "";
+                        if (msg.IndexOf("WudfRd", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (msg.IndexOf("0xC00000E5", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            msg.IndexOf("3221226341", StringComparison.Ordinal) >= 0)
+                            return "系统 UMDF 反射器 WUDFRd 加载失败 0xC00000E5（影响所有虚拟显示驱动，非本程序驱动问题）";
+                        return "系统 UMDF 反射器 WUDFRd 加载失败：" + msg.Replace("\r", " ").Replace("\n", " ");
+                    }
+                }
+            }
+            catch { }
+            return "适配器=" + (adapter ?? "无") + "，拓扑返回=" + cfgHr;
         }
 
         private static string FindPnpUtil()

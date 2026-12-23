@@ -33,6 +33,7 @@
 @property (nonatomic, readonly) NSString *serverMode; // 服务端投屏模式（仅电脑屏幕/扩展/窗口/仅第二屏幕投屏）
 @property (nonatomic, readonly) BOOL adaptive;        // 服务端是否启用网络自适应
 @property (nonatomic, readonly) BOOL inputEnabled;    // 服务端是否允许触摸控制电脑
+@property (nonatomic, readonly) NSString *notice;      // 服务端提示（如扩展桌面未就绪）
 
 - (void)connectToHost:(NSString *)ip port:(int)port deviceName:(NSString *)name os:(NSString *)os;
 - (void)disconnect;

@@ -205,10 +205,11 @@ namespace iDisplaySender
         {
             Dispatcher.Invoke(() =>
             {
-                int count = UsbDeviceMonitor.Instance.CountAppleDevices();
+                List<string> names = UsbDeviceMonitor.Instance.ConnectedDeviceNames();
                 if (action == "attached")
                 {
-                    OnLog("检测到 USB 数据线连接的 iPhone/iPad（" + count + " 台），正在自动识别投屏设备...");
+                    OnLog("检测到 USB 数据线连接的 " + string.Join("、", names.ToArray()) +
+                          "，正在自动识别投屏设备...");
                     if (_discovery != null) _discovery.NotifyUsbAttached();
                 }
                 else
@@ -223,21 +224,30 @@ namespace iDisplaySender
         private void UpdateUsbStatus()
         {
             if (UsbStatusText == null) return;
-            int count = UsbDeviceMonitor.Instance.CountAppleDevices();
-            UsbStatusText.Text = count > 0
-                ? "已识别 USB 连接的 iPhone/iPad（" + count + " 台），等待设备端进入「有线连接」"
-                : "等待 USB 数据线连接...";
+            List<string> names = UsbDeviceMonitor.Instance.ConnectedDeviceNames();
+            bool netReady = UsbDeviceMonitor.IsUsbNetworkReady;
+            if (names.Count == 0)
+                UsbStatusText.Text = "等待 USB 数据线连接 iPhone/iPad...";
+            else if (!netReady)
+                UsbStatusText.Text = "已连接 " + string.Join("、", names.ToArray()) +
+                                     "，请在设备端点「信任此电脑」并启用 USB 网络共享";
+            else
+                UsbStatusText.Text = "已识别 " + string.Join("、", names.ToArray()) +
+                                     "（USB 网络就绪），等待设备端进入「有线连接」";
         }
 
         private void OnPeerFound(string name, string ip, string os, string mode)
         {
             Dispatcher.Invoke(() =>
             {
-                bool isWired = string.Equals(mode, "wired", StringComparison.OrdinalIgnoreCase) ||
-                               string.Equals(mode, "usb", StringComparison.OrdinalIgnoreCase);
-                if (isWired && UsbDeviceMonitor.Instance.CountAppleDevices() > 0)
+                bool wiredMode = _settings.ConnectMode == ConnectionMode.WiredDirect;
+                bool isWired = wiredMode &&
+                               (string.Equals(mode, "wired", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(mode, "usb", StringComparison.OrdinalIgnoreCase));
+                bool isNew = !ContainsIp(_allDevices, ip);
+                if (isWired && isNew)
                     OnLog("USB 自动识别到投屏设备: " + (string.IsNullOrEmpty(name) ? "iPhone/iPad" : name) + " (" + ip + ")");
-                if (ContainsIp(_allDevices, ip)) return;
+                if (!isNew) return;
                 _allDevices.Add(new PeerDevice
                 {
                     Name = string.IsNullOrEmpty(name) ? "iPhone/iPad" : name,

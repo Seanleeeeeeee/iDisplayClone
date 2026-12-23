@@ -113,18 +113,18 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     if (_connMode == IDConnModeWireless) {
         _headerLabel.text = @"无线连接：同一网络自动发现电脑；不同网络可点右上角输入电脑 IP。";
     } else {
-        _headerLabel.text = @"有线连接：插上 USB 数据线并信任此电脑后自动识别，无需输入 IP。";
+        _headerLabel.text = @"有线连接：USB 数据线连接并信任此电脑后自动识别，仅显示 USB 链路设备。";
     }
 }
 
 #pragma mark - 发现回调
 
 - (void)discoveryDidFindHost:(IDHost *)host {
-    // 有线模式：Windows 广播的 beacon 来源为 lan，插线后自动识别并直连；无线模式显示 lan/manual
+    // 有线模式只显示来自 USB 网络共享链路（usb:true / source=usb）的 Windows 主机；
+    // 无线同网发现的 lan 设备绝不混入有线列表。
     BOOL show = (_connMode == IDConnModeWireless)
         ? [host.source isEqualToString:@"lan"] || [host.source isEqualToString:@"manual"]
-        : ([host.source isEqualToString:@"lan"] || [host.source isEqualToString:@"usb"] ||
-           [host.source isEqualToString:@"manual"]);
+        : [host.source isEqualToString:@"usb"];
     if (!show) return;
 
     for (IDHost *h in _hosts) {
@@ -133,12 +133,10 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     [_hosts addObject:host];
     [self.tableView reloadData];
 
-    // 有线模式：Windows 检测到 USB 数据线连接（usbReady=YES）后自动进入投屏，无需输入 IP 或点选设备
-    if (_connMode == IDConnModeWired && host.usbReady && [host.source isEqualToString:@"lan"] &&
+    // 有线模式：Windows 检测到 USB 数据线且 USB 网络就绪后自动进入投屏，无需输入 IP 或点选设备
+    if (_connMode == IDConnModeWired && host.usbReady && [host.source isEqualToString:@"usb"] &&
         self.navigationController.topViewController == self) {
         [self openViewerWithHost:host];
-    } else if (_connMode == IDConnModeWired && !host.usbReady) {
-        _headerLabel.text = @"有线连接：请把 USB 数据线连到电脑并信任此电脑，识别后将自动投屏。";
     }
 }
 
