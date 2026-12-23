@@ -8,7 +8,7 @@
 
 #import "IDAudioPlayer.h"
 #import <AudioToolbox/AudioToolbox.h>
-#import <AVFoundation/AVAudioSession.h>
+#import <AVFoundation/AVFoundation.h>
 #import <string.h>
 
 #define ID_AQ_BUFFER_BYTES 4096      // 每个播放缓冲大小（约 128ms @16k/16bit）

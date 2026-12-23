@@ -7,7 +7,7 @@ iDisplayClone 应用图标生成器
 仅依赖 Pillow。
 """
 import os
-import math
+import json
 from PIL import Image, ImageDraw, ImageFilter
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -194,6 +194,45 @@ def export_sizes(master):
     }
     for name, sz in ios.items():
         master.resize((sz, sz), Image.LANCZOS).save(os.path.join(out, name))
+
+    # iOS AppIcon.appiconset/Contents.json：文件名中的数字即像素边长，
+    # 必须与 size * scale 严格一致，且必须包含 ios-marketing 1024x1024。
+    entries = [
+        ('iphone', '20x20', '1x', 'icon-20.png'),
+        ('iphone', '20x20', '2x', 'icon-40.png'),
+        ('iphone', '20x20', '3x', 'icon-60.png'),
+        ('iphone', '29x29', '1x', 'icon-29.png'),
+        ('iphone', '29x29', '2x', 'icon-58.png'),
+        ('iphone', '29x29', '3x', 'icon-87.png'),
+        ('iphone', '40x40', '1x', 'icon-40.png'),
+        ('iphone', '40x40', '2x', 'icon-80.png'),
+        ('iphone', '40x40', '3x', 'icon-120.png'),
+        ('iphone', '57x57', '1x', 'icon-57.png'),
+        ('iphone', '57x57', '2x', 'icon-114.png'),
+        ('iphone', '60x60', '2x', 'icon-120.png'),
+        ('iphone', '60x60', '3x', 'icon-180.png'),
+        ('ipad', '20x20', '1x', 'icon-20.png'),
+        ('ipad', '20x20', '2x', 'icon-40.png'),
+        ('ipad', '29x29', '1x', 'icon-29.png'),
+        ('ipad', '29x29', '2x', 'icon-58.png'),
+        ('ipad', '40x40', '1x', 'icon-40.png'),
+        ('ipad', '40x40', '2x', 'icon-80.png'),
+        ('ipad', '76x76', '1x', 'icon-76.png'),
+        ('ipad', '76x76', '2x', 'icon-152.png'),
+        ('ipad', '83.5x83.5', '2x', 'icon-167.png'),
+        ('ios-marketing', '1024x1024', '1x', 'icon-1024.png'),
+    ]
+    images = []
+    for idiom, size, scale, filename in entries:
+        pt_w, pt_h = [float(v) for v in size.split('x')]
+        factor = int(scale[0])
+        expected = int(round(pt_w * factor))
+        assert ios[filename] == expected, (filename, size, scale, ios[filename], expected)
+        images.append({'filename': filename, 'idiom': idiom, 'size': size, 'scale': scale})
+    contents = {'images': images, 'info': {'author': 'xcode', 'version': 1}}
+    with open(os.path.join(out, 'AppIcon.contents.json'), 'w', encoding='utf-8') as f:
+        json.dump(contents, f, indent=2, ensure_ascii=False)
+        f.write('\n')
 
     # Windows .ico（多尺寸）
     ico_sizes = [16, 24, 32, 48, 64, 128, 256]
