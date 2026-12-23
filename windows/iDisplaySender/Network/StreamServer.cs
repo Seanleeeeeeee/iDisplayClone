@@ -140,6 +140,9 @@ namespace iDisplaySender
             private byte _pendingType, _pendingFlags;
             private readonly object _frameLock = new object();
             private readonly object _streamLock = new object(); // 视频帧与音频帧统一写锁，避免交错
+            private readonly object _codecLock = new object();  // 编码器/采集器生命周期锁，避免读写线程竞态
+            private double _adaptiveScale = 1.0;               // 自适应分辨率倍率（网络慢时降分辨率）
+            private int _activeQuality;                        // 自适应后的 MJPEG 质量
             private uint _frameId;
             private long _lastPongTicks;
             private int _width, _height, _fps, _bitrateKbps;
@@ -166,6 +169,7 @@ namespace iDisplaySender
                 _stream = client.GetStream();
                 _settings = settings;
                 _allowInput = settings.AllowInput;
+                _activeQuality = settings.MjpegQuality;
             }
 
             public void Start()
@@ -253,8 +257,10 @@ namespace iDisplaySender
                     _bitrateKbps = _settings.BitrateKbps;
                     _activeFps = _fps;
                     _activeBitrate = _bitrateKbps;
+                    _adaptiveScale = 1.0;
+                    _activeQuality = _settings.MjpegQuality;
                     string codec = ChooseCodec(msg.Codecs);
-                    InitEncoder(codec);
+                    lock (_codecLock) { InitEncoder(codec); }
 
                     ControlMessage ack = new ControlMessage();
                     ack.Cmd = "hello_ack";
@@ -319,12 +325,16 @@ namespace iDisplaySender
                 {
                     if (msg.Width.HasValue && msg.Height.HasValue)
                     {
-                        if (_encoder != null) _encoder.Dispose();
-                        _encoder = null;
-                        InitEncoder(_settings.Codec == CodecPreference.H264 ? "h264" : "mjpeg");
-                        Action<string, int, int> si = OnSessionInfo;
-                        if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
-                        Log("画质切换: " + _width + "x" + _height);
+                        lock (_codecLock)
+                        {
+                            _adaptiveScale = 1.0;
+                            _activeQuality = _settings.MjpegQuality;
+                            if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
+                            InitEncoder(_settings.Codec == CodecPreference.H264 ? "h264" : "mjpeg");
+                            Action<string, int, int> si = OnSessionInfo;
+                            if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
+                            Log("画质切换: " + _width + "x" + _height);
+                        }
                     }
                 }
                 else if (msg.Cmd == "bye")
@@ -354,11 +364,12 @@ namespace iDisplaySender
                 _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
                                                _settings.TargetTitle, _settings.ShowCursor);
                 _captureKey = CaptureKey();
-                // 投屏尺寸按采集源实际分辨率 + DPI 缩放比率 + 画质档位自适应
+                // 投屏尺寸按采集源实际分辨率 + DPI 缩放比率 + 画质档位 + 网络自适应倍率
                 Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
                                                                 _clientScreenW, _clientScreenH);
-                _width = outSize.Width;
-                _height = outSize.Height;
+                _adaptiveScale = Math.Max(0.5, Math.Min(1.0, _adaptiveScale));
+                _width = Math.Max(2, (int)Math.Round(outSize.Width * _adaptiveScale / 2.0) * 2);
+                _height = Math.Max(2, (int)Math.Round(outSize.Height * _adaptiveScale / 2.0) * 2);
                 // 触摸控制权限完全由「更多设置 - 允许触摸控制电脑」决定（含熄屏「仅第二屏幕投屏」模式）
                 _allowInput = _settings.AllowInput;
                 Log("投屏源: " + CaptureSourceName(_settings.CaptureSource) +
@@ -391,7 +402,7 @@ namespace iDisplaySender
                         Log("H.264 不可用，回退 MJPEG: " + ex.Message);
                     }
                 }
-                _encoder = new MjpegEncoder(_settings.MjpegQuality);
+                _encoder = new MjpegEncoder(_activeQuality);
             }
 
             private string CaptureKey()
@@ -410,54 +421,72 @@ namespace iDisplaySender
                 int[] fpsSteps = { 15, 20, 24, 30, 60 };
                 while (_running)
                 {
-                    if (_encoder == null || _capturer == null) { Thread.Sleep(20); continue; }
+                    lock (_codecLock)
+                    {
+                        if (_encoder == null || _capturer == null) { Thread.Sleep(20); continue; }
+                    }
 
                     // 投屏源/窗口/触摸权限/画质档位变更即时生效，无需重新连接
-                    if (_capturer != null && _captureKey != CaptureKey())
+                    if (_captureKey != CaptureKey())
                     {
                         try
                         {
-                            int oldW = _width, oldH = _height;
-                            bool oldInput = _allowInput;
-                            if (_capturer != null) _capturer.Dispose();
-                            _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
-                                                           _settings.TargetTitle, _settings.ShowCursor);
-                            Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
-                                                                            _clientScreenW, _clientScreenH);
-                            _width = outSize.Width;
-                            _height = outSize.Height;
-                            _captureKey = CaptureKey();
-                            _allowInput = _settings.AllowInput;
-                            _blackWarnings = 0;
-                            lock (_goodBmpLock)
+                            lock (_codecLock)
                             {
-                                if (_lastGoodBitmap != null) { _lastGoodBitmap.Dispose(); _lastGoodBitmap = null; }
+                                int oldW = _width, oldH = _height;
+                                bool oldInput = _allowInput;
+                                string newKey = CaptureKey();
+                                bool qualityChanged = _captureKey.LastIndexOf('|') >= 0 &&
+                                                      _captureKey.Substring(_captureKey.LastIndexOf('|') + 1) !=
+                                                      newKey.Substring(newKey.LastIndexOf('|') + 1);
+                                if (qualityChanged)
+                                {
+                                    _adaptiveScale = 1.0;
+                                    _activeQuality = _settings.MjpegQuality;
+                                    _activeFps = _fps;
+                                    _activeBitrate = _settings.BitrateKbps;
+                                }
+                                if (_capturer != null) _capturer.Dispose();
+                                _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
+                                                               _settings.TargetTitle, _settings.ShowCursor);
+                                Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
+                                                                                _clientScreenW, _clientScreenH);
+                                _adaptiveScale = Math.Max(0.5, Math.Min(1.0, _adaptiveScale));
+                                _width = Math.Max(2, (int)Math.Round(outSize.Width * _adaptiveScale / 2.0) * 2);
+                                _height = Math.Max(2, (int)Math.Round(outSize.Height * _adaptiveScale / 2.0) * 2);
+                                _captureKey = newKey;
+                                _allowInput = _settings.AllowInput;
+                                _blackWarnings = 0;
+                                lock (_goodBmpLock)
+                                {
+                                    if (_lastGoodBitmap != null) { _lastGoodBitmap.Dispose(); _lastGoodBitmap = null; }
+                                }
+                                if (oldInput != _allowInput)
+                                {
+                                    ControlMessage im = new ControlMessage();
+                                    im.Cmd = "input_state"; im.Input = _allowInput;
+                                    SendControl(im);
+                                    Log("触摸控制已" + (_allowInput ? "开启" : "关闭"));
+                                }
+                                if (_width != oldW || _height != oldH || qualityChanged)
+                                {
+                                    RebuildEncoder();
+                                    Action<string, int, int> si = OnSessionInfo;
+                                    if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
+                                    Log("投屏尺寸自适应: " + _width + "x" + _height);
+                                }
+                                if (_settings.CaptureSource == CaptureMode.SecondScreenOnly && !_blanker.Active)
+                                {
+                                    _blanker.Start();
+                                    Log("切换到仅第二屏幕投屏：电脑已熄屏，触摸不唤醒，硬件键鼠唤醒");
+                                }
+                                else if (_settings.CaptureSource != CaptureMode.SecondScreenOnly && _blanker.Active)
+                                {
+                                    _blanker.Stop();
+                                    Log("已退出仅第二屏幕投屏，电脑屏幕恢复显示");
+                                }
+                                Log("投屏模式已切换: " + CaptureSourceName(_settings.CaptureSource));
                             }
-                            if (oldInput != _allowInput)
-                            {
-                                ControlMessage im = new ControlMessage();
-                                im.Cmd = "input_state"; im.Input = _allowInput;
-                                SendControl(im);
-                                Log("触摸控制已" + (_allowInput ? "开启" : "关闭"));
-                            }
-                            if (_width != oldW || _height != oldH)
-                            {
-                                RebuildEncoder();
-                                Action<string, int, int> si = OnSessionInfo;
-                                if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
-                                Log("投屏尺寸自适应: " + _width + "x" + _height);
-                            }
-                            if (_settings.CaptureSource == CaptureMode.SecondScreenOnly && !_blanker.Active)
-                            {
-                                _blanker.Start();
-                                Log("切换到仅第二屏幕投屏：电脑已熄屏，触摸不唤醒，硬件键鼠唤醒");
-                            }
-                            else if (_settings.CaptureSource != CaptureMode.SecondScreenOnly && _blanker.Active)
-                            {
-                                _blanker.Stop();
-                                Log("已退出仅第二屏幕投屏，电脑屏幕恢复显示");
-                            }
-                            Log("投屏模式已切换: " + CaptureSourceName(_settings.CaptureSource));
                         }
                         catch (Exception ex) { Log("切换投屏源失败: " + ex.Message); }
                     }
@@ -466,36 +495,41 @@ namespace iDisplaySender
                     long t0 = DateTime.UtcNow.Ticks;
                     try
                     {
-                        using (Bitmap bmp = _capturer.Capture(_width, _height))
+                        lock (_codecLock)
                         {
-                            // 熄屏后部分显卡断电导致采集全黑：保持最后有效画面编码发送，绝不唤醒屏幕也不闪黑
-                            bool mostlyBlack = _blanker.Active && IsMostlyBlack(bmp);
-                            if (mostlyBlack && _blackWarnings == 0)
+                            if (!_running || _capturer == null || _encoder == null) continue;
+                            using (Bitmap bmp = _capturer.Capture(_width, _height))
                             {
-                                _blackWarnings = 1;
-                                Log("当前显卡在熄屏后无法采集桌面，已保持最后画面；接收端仍正常显示，触摸控制不会唤醒屏幕");
-                            }
-                            Bitmap frameBmp = bmp;
-                            if (mostlyBlack)
-                            {
-                                lock (_goodBmpLock) { if (_lastGoodBitmap != null) frameBmp = _lastGoodBitmap; }
-                            }
-                            else if (_blanker.Active)
-                            {
-                                lock (_goodBmpLock)
+                                // 熄屏后部分显卡断电导致采集全黑：保持最后有效画面编码发送，绝不唤醒屏幕也不闪黑
+                                bool mostlyBlack = _blanker.Active && IsMostlyBlack(bmp);
+                                if (mostlyBlack && _blackWarnings == 0)
                                 {
-                                    if (_lastGoodBitmap != null) _lastGoodBitmap.Dispose();
-                                    _lastGoodBitmap = new Bitmap(bmp);
+                                    _blackWarnings = 1;
+                                    Log("当前显卡在熄屏后无法采集桌面，已保持最后画面；接收端仍正常显示，触摸控制不会唤醒屏幕");
                                 }
-                            }
-                            byte[] data; bool key;
-                            if (_encoder.Encode(frameBmp, out data, out key) && data != null)
-                            {
-                                lock (_frameLock)
+                                Bitmap frameBmp = bmp;
+                                if (mostlyBlack)
                                 {
-                                    _pendingFrame = data;
-                                    _pendingType = _encoder.FrameType;
-                                    _pendingFlags = key ? Protocol.FlagKeyframe : (byte)0;
+                                    lock (_goodBmpLock) { if (_lastGoodBitmap != null) frameBmp = _lastGoodBitmap; }
+                                }
+                                else if (_blanker.Active)
+                                {
+                                    lock (_goodBmpLock)
+                                    {
+                                        if (_lastGoodBitmap != null) _lastGoodBitmap.Dispose();
+                                        _lastGoodBitmap = new Bitmap(bmp);
+                                    }
+                                }
+                                byte[] data; bool key;
+                                byte frameType = _encoder.FrameType;
+                                if (_encoder.Encode(frameBmp, out data, out key) && data != null)
+                                {
+                                    lock (_frameLock)
+                                    {
+                                        _pendingFrame = data;
+                                        _pendingType = frameType;
+                                        _pendingFlags = key ? Protocol.FlagKeyframe : (byte)0;
+                                    }
                                 }
                             }
                         }
@@ -533,32 +567,47 @@ namespace iDisplaySender
                     long elapsed = DateTime.UtcNow.Ticks - t0;
                     long sleep = interval - elapsed;
 
-                    // 默认自适应：按网络/编码耗时自动调节帧率与码率
+                    // 默认自适应：按网络/编码耗时平滑调节帧率、分辨率与码率，避免频繁重建造成卡顿
                     if (_settings.AdaptiveQuality)
                     {
                         if (elapsed > interval * 12 / 10) { slowSamples++; fastSamples = 0; }
                         else if (elapsed < interval * 6 / 10) { fastSamples++; slowSamples = 0; }
                         else { slowSamples = 0; fastSamples = 0; }
 
-                        if (slowSamples >= 6 && _activeFps > fpsSteps[0])
+                        if (slowSamples >= 10)
                         {
                             int next = _activeFps;
                             foreach (int step in fpsSteps) if (step < _activeFps) next = step;
+                            bool changed = next != _activeFps || _adaptiveScale > 0.5 || _activeQuality > 45;
                             _activeFps = next;
                             _activeBitrate = Math.Max(800, _activeBitrate * 4 / 5);
-                            slowSamples = 0;
-                            try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
-                            Log("网络自适应：降至 " + _activeFps + " fps / " + _activeBitrate + " kbps");
+                            _adaptiveScale = Math.Max(0.5, _adaptiveScale - 0.15);
+                            _activeQuality = Math.Max(45, _activeQuality - 10);
+                            slowSamples = 0; fastSamples = 0;
+                            if (changed)
+                            {
+                                try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
+                                Log("网络自适应：降至 " + _activeFps + " fps · " + _width + "x" + _height +
+                                    " · 质量 " + _activeQuality + " · " + _activeBitrate + " kbps");
+                            }
                         }
-                        else if (fastSamples >= 60 && _activeFps < _fps)
+                        else if (fastSamples >= 120)
                         {
                             int next = _fps;
                             foreach (int step in fpsSteps) if (step > _activeFps && step <= _fps) { next = step; break; }
+                            bool changed = next != _activeFps || _adaptiveScale < 1.0 ||
+                                           _activeQuality < _settings.MjpegQuality;
                             _activeFps = next;
                             _activeBitrate = Math.Min(_settings.BitrateKbps, _activeBitrate * 11 / 10);
-                            fastSamples = 0;
-                            try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
-                            Log("网络自适应：升至 " + _activeFps + " fps / " + _activeBitrate + " kbps");
+                            _adaptiveScale = Math.Min(1.0, _adaptiveScale + 0.1);
+                            _activeQuality = Math.Min(_settings.MjpegQuality, _activeQuality + 5);
+                            fastSamples = 0; slowSamples = 0;
+                            if (changed)
+                            {
+                                try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
+                                Log("网络自适应：升至 " + _activeFps + " fps · " + _width + "x" + _height +
+                                    " · 质量 " + _activeQuality + " · " + _activeBitrate + " kbps");
+                            }
                         }
                     }
                     else
@@ -580,9 +629,13 @@ namespace iDisplaySender
 
             private void RebuildEncoder()
             {
-                string codec = _encoder is H264Encoder ? "h264" : "mjpeg";
-                if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
-                InitEncoder(codec);
+                lock (_codecLock)
+                {
+                    string codec = _encoder is H264Encoder ? "h264" : "mjpeg";
+                    if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
+                    lock (_frameLock) { _pendingFrame = null; }
+                    InitEncoder(codec);
+                }
             }
 
             /// <summary>抽样判断是否几乎全黑（用于熄屏采集降级保护）。</summary>
@@ -695,16 +748,21 @@ namespace iDisplaySender
             public void Close()
             {
                 _running = false;
+                // 先等采集编码线程退出，避免正在 Encode 时释放编码器/采集器触发 NullReferenceException
+                try { if (_writeThread != null && _writeThread.IsAlive) _writeThread.Join(800); } catch { }
                 _blanker.Stop();
                 lock (_goodBmpLock)
                 {
                     if (_lastGoodBitmap != null) { _lastGoodBitmap.Dispose(); _lastGoodBitmap = null; }
                 }
-                if (_capturer != null) { try { _capturer.Dispose(); } catch { } _capturer = null; }
+                lock (_codecLock)
+                {
+                    if (_capturer != null) { try { _capturer.Dispose(); } catch { } _capturer = null; }
+                    if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
+                }
                 if (_audio != null) { try { _audio.Dispose(); } catch { } _audio = null; }
                 try { _stream.Close(); } catch { }
                 try { _client.Close(); } catch { }
-                if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
             }
 
             public void Dispose() { Close(); }

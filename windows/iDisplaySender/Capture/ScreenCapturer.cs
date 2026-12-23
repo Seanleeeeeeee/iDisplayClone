@@ -77,6 +77,11 @@ namespace iDisplaySender
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+        [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [DllImport("gdi32.dll")] private static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest,
+            int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
+        [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(IntPtr hdc, int iStretchMode);
         private const int LOGPIXELSX = 88;
         #endregion
 
@@ -408,16 +413,52 @@ namespace iDisplaySender
             }
         }
 
-        /// <summary>采集并缩放到指定分辨率（用于匹配设定分辨率）。</summary>
+        /// <summary>采集并缩放到指定分辨率（用于匹配设定分辨率）。
+        /// 全屏模式使用 StretchBlt 直接从桌面 DC 缩放到目标位图，避免每帧分配 16MB 原尺寸缓存。</summary>
         public Bitmap Capture(int targetW, int targetH)
         {
+            if (targetW > 0 && targetH > 0 && _mode != CaptureMode.Window && HasValidSource)
+            {
+                Bitmap fast = new Bitmap(targetW, targetH, PixelFormat.Format32bppRgb);
+                bool ok = false;
+                IntPtr srcDc = IntPtr.Zero;
+                try
+                {
+                    srcDc = GetDC(IntPtr.Zero);
+                    if (srcDc != IntPtr.Zero)
+                    {
+                        using (Graphics g = Graphics.FromImage(fast))
+                        {
+                            IntPtr dstDc = g.GetHdc();
+                            try
+                            {
+                                SetStretchBltMode(dstDc, 3 /* HALFTONE */);
+                                ok = StretchBlt(dstDc, 0, 0, targetW, targetH,
+                                                srcDc, _region.X, _region.Y, _region.Width, _region.Height,
+                                                0x00CC0020 /* SRCCOPY */ | 0x40000000 /* CAPTUREBLT */);
+                            }
+                            finally { g.ReleaseHdc(dstDc); }
+                            if (ok && _showCursor)
+                                DrawCursor(g, (double)targetW / Math.Max(1, _region.Width),
+                                                (double)targetH / Math.Max(1, _region.Height));
+                        }
+                    }
+                }
+                catch { ok = false; }
+                finally
+                {
+                    if (srcDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, srcDc);
+                }
+                if (ok) return fast;
+                fast.Dispose();
+            }
             Bitmap raw = Capture();
             if (targetW <= 0 || targetH <= 0 || (targetW == raw.Width && targetH == raw.Height))
                 return raw;
             Bitmap scaled = new Bitmap(targetW, targetH, PixelFormat.Format32bppRgb);
             using (Graphics g = Graphics.FromImage(scaled))
             {
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 g.DrawImage(raw, new Rectangle(0, 0, targetW, targetH));
             }
@@ -425,7 +466,7 @@ namespace iDisplaySender
             return scaled;
         }
 
-        private void DrawCursor(Graphics g)
+        private void DrawCursor(Graphics g, double scaleX = 1.0, double scaleY = 1.0)
         {
             CURSORINFO ci = new CURSORINFO();
             ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
@@ -440,8 +481,8 @@ namespace iDisplaySender
             ICONINFO ii;
             if (GetIconInfo(hIcon, out ii))
             {
-                int x = ci.ptScreenPos.x - _region.X - ii.xHotspot;
-                int y = ci.ptScreenPos.y - _region.Y - ii.yHotspot;
+                int x = (int)Math.Round((ci.ptScreenPos.x - _region.X - ii.xHotspot) * scaleX);
+                int y = (int)Math.Round((ci.ptScreenPos.y - _region.Y - ii.yHotspot) * scaleY);
                 IntPtr hdc = g.GetHdc();
                 try { DrawIconEx(hdc, x, y, hIcon, 0, 0, 0, IntPtr.Zero, DI_NORMAL); }
                 finally { g.ReleaseHdc(hdc); }
