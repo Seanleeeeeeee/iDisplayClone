@@ -21,6 +21,8 @@
 @property (nonatomic, copy) NSString *ver;
 @property (nonatomic, strong) NSDate *lastSeen;
 @property (nonatomic, copy) NSString *source;  // @"lan"(局域网发现) / @"manual"(手动IP) / @"usb"(有线)
+@property (nonatomic, copy) NSString *transport; // @"wireless" / @"wired"，随 hello 上报
+@property (nonatomic, assign) BOOL usbReady;     // Windows 已检测到 USB 连接的 iPhone/iPad
 @end
 
 @interface IDDiscovery : NSObject

@@ -139,6 +139,8 @@
             host.ver = json[@"ver"] ?: @"";
             host.lastSeen = [NSDate date];
             host.source = @"lan";
+            host.usbReady = [json[@"usb"] respondsToSelector:@selector(boolValue)]
+                ? [json[@"usb"] boolValue] : NO;
 
             BOOL isNew = (_hosts[ip] == nil);
             _hosts[ip] = host;

@@ -64,6 +64,14 @@ static void IDAppendLE64(NSMutableData *d, int64_t v) {
 @implementation IDProtocol
 
 + (NSData *)helloWithDeviceName:(NSString *)name os:(NSString *)os screenW:(NSInteger)w screenH:(NSInteger)h {
+    return [self helloWithDeviceName:name os:os screenW:w screenH:h transport:@"wireless"];
+}
+
++ (NSData *)helloWithDeviceName:(NSString *)name
+                             os:(NSString *)os
+                        screenW:(NSInteger)w
+                        screenH:(NSInteger)h
+                      transport:(NSString *)transport {
     NSString *model = IDSysctlString("hw.model");
     if (model.length == 0) model = [UIDevice currentDevice].model;
     int cores = (int)IDSysctlInt("hw.ncpu");
@@ -79,6 +87,7 @@ static void IDAppendLE64(NSMutableData *d, int64_t v) {
         @"screenH": @(h),
         @"codecs": @[ @"h264", @"mjpeg" ],
         @"audio": @YES,   // 声明支持声音投屏（16kHz/单声道/16bit PCM）
+        @"transport": transport.length ? transport : @"wireless",
         @"token": @""
     }];
     return [self frameWithControl:d frameId:0];

@@ -165,14 +165,18 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                                    IsHitTestVisible="False"/>
 
-                        <!-- 有线连接面板 -->
+                        <!-- 有线连接面板：USB 自动识别，无需输入 IP -->
                         <StackPanel x:Name="WiredPanel" Visibility="Collapsed">
-                            <TextBlock Text="用 USB 数据线把 iPhone/iPad 连到电脑并信任此电脑；设备端选「有线连接」。"
-                                       Foreground="{DynamicResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                            <TextBlock Text="本机网卡 IP（设备端填这个 IP 连接）" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,0,0,3"/>
-                            <ComboBox x:Name="BindIpCombo" IsEditable="False" Margin="0,0,0,10"
-                                      SelectionChanged="BindIpCombo_SelectionChanged"/>
-                            <TextBlock Text="设备 IP（可选，用于列表显示）" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,0,0,3"/>
+                            <Border Background="{DynamicResource CardBrush}" CornerRadius="6" Padding="8,6" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock x:Name="UsbStatusText" Text="等待 USB 数据线连接..."
+                                               Foreground="{DynamicResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/>
+                                    <TextBlock Text="插入 USB 数据线并信任此电脑，设备端选「有线连接」即自动识别并投屏，无需输入 IP。"
+                                               Foreground="{DynamicResource MutedBrush}" FontSize="10"
+                                               TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <TextBlock Text="备用：手动指定设备 IP（跨网段）" Foreground="{DynamicResource MutedBrush}" FontSize="10" Margin="0,0,0,3"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -180,11 +184,9 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="ManualIpBox" Background="{DynamicResource InputBrush}"
                                          Foreground="{DynamicResource TextBrush}" BorderThickness="0" Padding="8,5"
-                                         ToolTip="输入 iPhone/iPad 的 IP 地址（可选）"/>
+                                         ToolTip="备用：手动指定 iPhone/iPad 的 IP 地址"/>
                                 <Button Grid.Column="1" Content="添加" Click="AddManual_Click" Margin="6,0,0,0"/>
                             </Grid>
-                            <TextBlock Text="提示：USB 连接后设备会获得一个网卡地址；也可在设备端「有线连接」里直接输入上方本机 IP。"
-                                       Foreground="{DynamicResource MutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,10,0,0"/>
                         </StackPanel>
                     </Grid>
                 </Grid>

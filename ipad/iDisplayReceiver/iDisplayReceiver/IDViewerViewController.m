@@ -113,6 +113,8 @@
     _client = [[IDStreamClient alloc] init];
     _client.delegate = self;
     _client.autoReconnect = YES;
+    _client.transport = [(_host.transport.length ? _host.transport : _host.source) isEqualToString:@"wired"]
+                        ? @"wired" : @"wireless";
 
     NSString *deviceName = [[UIDevice currentDevice] name] ?: @"iPad";
     NSString *os = [NSString stringWithFormat:@"%@", [UIDevice currentDevice].systemVersion];

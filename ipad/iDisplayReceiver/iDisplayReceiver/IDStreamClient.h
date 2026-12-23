@@ -26,6 +26,7 @@
 
 @property (nonatomic, weak) id<IDStreamClientDelegate> delegate;
 @property (nonatomic, assign) BOOL autoReconnect;
+@property (nonatomic, copy) NSString *transport; // @"wired" / @"wireless"，随 hello 上报
 @property (nonatomic, readonly) BOOL connected;
 @property (nonatomic, readonly) int audioRate;    // 协商后的采样率（默认 16000）
 @property (nonatomic, readonly) int audioChannels; // 协商后的声道数（默认 1）

@@ -54,6 +54,13 @@ BOOL IDParseFrameHeader(const uint8_t *buf, NSUInteger len, IDFrameHeader *heade
                         screenW:(NSInteger)w
                         screenH:(NSInteger)h;
 
+/// 构造 hello（含连接方式 wired / wireless，供 Windows 端区分 USB 有线自动识别）
++ (NSData *)helloWithDeviceName:(NSString *)name
+                             os:(NSString *)os
+                        screenW:(NSInteger)w
+                        screenH:(NSInteger)h
+                      transport:(NSString *)transport;
+
 /// 解析控制消息 JSON 为字典
 + (NSDictionary *)parseControl:(NSData *)data;
 

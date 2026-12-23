@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -55,9 +57,11 @@ namespace iDisplaySender
         private string BuildBeacon()
         {
             // 手写 JSON 避免对 System.Web 的依赖
+            bool usbReady = UsbDeviceMonitor.Instance.IsAppleDeviceConnected;
             return "{\"m\":\"beacon\",\"v\":1,\"name\":" + Json(_settings.DeviceName) +
                    ",\"host\":" + Json(_hostDesc) +
                    ",\"tcp\":" + _settings.TcpPort +
+                   ",\"usb\":" + (usbReady ? "true" : "false") +
                    ",\"codecs\":[\"h264\",\"mjpeg\"],\"ver\":" + Json(Protocol.AppVersion) + "}";
         }
 
@@ -132,6 +136,58 @@ namespace iDisplaySender
             }
         }
 
+        /// <summary>USB 设备插入或切换有线模式时立即在全部网卡上广播 beacon + probe，无需等待下个周期。</summary>
+        public void NotifyUsbAttached()
+        {
+            try
+            {
+                if (_broadcaster == null) _broadcaster = new UdpClient { EnableBroadcast = true };
+                byte[] beacon = Encoding.UTF8.GetBytes(BuildBeacon());
+                byte[] probe = Encoding.UTF8.GetBytes("{\"m\":\"probe\",\"v\":1,\"mode\":\"wired\"}");
+                foreach (IPEndPoint ep in BroadcastEndpoints())
+                {
+                    try
+                    {
+                        _broadcaster.Send(beacon, beacon.Length, ep);
+                        _broadcaster.Send(probe, probe.Length, ep);
+                    }
+                    catch { }
+                }
+                Log("已向所有网卡发送有线设备探测（自动识别，无需输入 IP）");
+            }
+            catch (Exception ex) { Log("有线探测异常: " + ex.Message); }
+        }
+
+        /// <summary>所有本机 IPv4 网卡的定向广播地址（含无线局域网、USB 热点虚拟网卡等）。</summary>
+        private static List<IPEndPoint> BroadcastEndpoints()
+        {
+            List<IPEndPoint> list = new List<IPEndPoint>();
+            list.Add(new IPEndPoint(IPAddress.Broadcast, Protocol.UdpPort));
+            try
+            {
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    IPInterfaceProperties props = ni.GetIPProperties();
+                    foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
+                    {
+                        if (ua.Address == null || ua.Address.AddressFamily != AddressFamily.InterNetwork ||
+                            ua.IPv4Mask == null) continue;
+                        byte[] ip = ua.Address.GetAddressBytes();
+                        byte[] mask = ua.IPv4Mask.GetAddressBytes();
+                        byte[] bc = new byte[4];
+                        for (int i = 0; i < 4; i++) bc[i] = (byte)((ip[i] & mask[i]) | (~mask[i] & 0xFF));
+                        IPEndPoint ep = new IPEndPoint(new IPAddress(bc), Protocol.UdpPort);
+                        bool dup = false;
+                        foreach (IPEndPoint old in list) if (old.Equals(ep)) { dup = true; break; }
+                        if (!dup) list.Add(ep);
+                    }
+                }
+            }
+            catch { }
+            return list;
+        }
+
         private void BeaconLoop()
         {
             while (_running)
@@ -143,7 +199,11 @@ namespace iDisplaySender
                         _broadcaster = new UdpClient { EnableBroadcast = true };
                     }
                     byte[] data = Encoding.UTF8.GetBytes(BuildBeacon());
-                    _broadcaster.Send(data, data.Length, new IPEndPoint(IPAddress.Broadcast, Protocol.UdpPort));
+                    foreach (IPEndPoint ep in BroadcastEndpoints())
+                    {
+                        try { _broadcaster.Send(data, data.Length, ep); }
+                        catch { }
+                    }
                 }
                 catch (Exception ex) { Log("广播 beacon 异常: " + ex.Message); }
                 Thread.Sleep(3000);

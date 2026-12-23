@@ -36,7 +36,8 @@ def main():
     # 3) 控制消息 hello（Windows 解析 iPad 发的）
     hello = {
         'cmd': 'hello', 'device': 'iPad Pro', 'os': '8.4.1',
-        'screenW': 2048, 'screenH': 1536, 'codecs': ['h264', 'mjpeg'], 'token': ''
+        'screenW': 2048, 'screenH': 1536, 'codecs': ['h264', 'mjpeg'],
+        'transport': 'wired', 'token': ''
     }
     payload = json.dumps(hello, separators=(',', ':')).encode()
     frame = build_header(1, 0x10, 0, 1710000000000, 0, len(payload)) + payload

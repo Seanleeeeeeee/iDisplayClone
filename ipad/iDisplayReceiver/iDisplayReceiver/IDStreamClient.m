@@ -23,6 +23,7 @@
     int _hostPort;
     NSString *_deviceName;
     NSString *_os;
+    NSString *_transport;
     NSTimer *_heartbeatTimer;
     NSLock *_sendLock;
     NSDate *_lastPong;
@@ -93,7 +94,8 @@
 
             // 发送 hello
             NSData *hello = [IDProtocol helloWithDeviceName:_deviceName os:_os
-                                                    screenW:[self screenWidth] screenH:[self screenHeight]];
+                                                    screenW:[self screenWidth] screenH:[self screenHeight]
+                                                  transport:_transport];
             [self writeRaw:hello];
 
             [self startHeartbeat];

@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 
 namespace iDisplaySender
 {
@@ -256,17 +257,24 @@ namespace iDisplaySender
                     _clientScreenW = Clamp(msg.ScreenW ?? 1920, 320, 7680);
                     _clientScreenH = Clamp(msg.ScreenH ?? 1080, 320, 4320);
                     _profile = DeviceProfile.FromHello(msg);
+                    bool wired = string.Equals(msg.Transport, "wired", StringComparison.OrdinalIgnoreCase);
                     Log("接收端硬件: " + (string.IsNullOrEmpty(msg.Model) ? (msg.Device ?? "未知设备") : msg.Model) +
-                        " · " + _profile.ToString() + " · 屏幕 " + _clientScreenW + "x" + _clientScreenH);
+                        " · " + _profile.ToString() + " · 屏幕 " + _clientScreenW + "x" + _clientScreenH +
+                        " · " + (wired ? "USB 有线自动识别" : "无线连接"));
                     if (_settings.CaptureSource == CaptureMode.Extend)
                     {
-                        System.Windows.Forms.Screen ext = VirtualDisplayManager.EnsureExtendDisplay(
-                            Log, _clientScreenW, _clientScreenH);
-                        if (ext != null)
-                            Log("扩展屏已就绪：" + ext.Bounds.Width + "x" + ext.Bounds.Height +
-                                "，接收端作为 Windows 独立扩展显示器");
-                        else
-                            Log("扩展屏未就绪：" + VirtualDisplayManager.LastStatus);
+                        // 异步准备虚拟扩展屏，避免 UAC 等待阻塞读线程导致心跳超时；
+                        // 显示器拓扑变化会被 CaptureKey() 捕获并自动重建采集器。
+                        ThreadPool.QueueUserWorkItem(delegate(object s)
+                        {
+                            System.Windows.Forms.Screen ext = VirtualDisplayManager.EnsureExtendDisplay(
+                                Log, _clientScreenW, _clientScreenH);
+                            if (ext != null)
+                                Log("扩展屏已就绪：" + ext.Bounds.Width + "x" + ext.Bounds.Height +
+                                    "，已与 Windows 主屏拼接为统一虚拟桌面，鼠标与窗口可跨屏移动");
+                            else
+                                Log("扩展屏未就绪：" + VirtualDisplayManager.LastStatus);
+                        });
                     }
                     _fps = _settings.Fps > 0
                         ? Math.Min(_settings.Fps, _profile.MaxFps)
@@ -294,7 +302,7 @@ namespace iDisplaySender
                     if (_settings.CaptureSource == CaptureMode.SecondScreenOnly)
                     {
                         _blanker.Start();
-                        Log("仅第二屏幕投屏：电脑已熄屏，接收端显示整个屏幕；触摸不唤醒，操作电脑键鼠唤醒，30 秒无操作后自动熄屏");
+                        Log("仅第二屏幕投屏：主屏已熄屏，接收端显示整个屏幕；接收端触控及外接键鼠均不唤醒主屏，仅电脑本机硬件键鼠唤醒，30 秒无操作后自动熄屏");
                     }
 
                     // 声音投屏：客户端声明支持 audio 且本机开启了开关才启动
@@ -334,8 +342,9 @@ namespace iDisplaySender
                 {
                     InputInjector.Apply(msg.X ?? 0, msg.Y ?? 0, msg.Action ?? "move",
                                         msg.Dx ?? 0, msg.Dy ?? 0,
-                                        _capturer != null ? _capturer.Region : Rectangle.Empty);
-                    // 熄屏状态下回传控制不能唤醒/破坏熄屏效果
+                                        _capturer != null ? _capturer.Region : Rectangle.Empty,
+                                        _settings.CaptureSource == CaptureMode.Extend);
+                    // 接收端触控/外接键鼠回传后补发熄屏，保证非 Windows 端硬件输入不唤醒主屏
                     _blanker.AfterTouchInput();
                 }
                 else if (msg.Cmd == "set_quality")
@@ -406,9 +415,9 @@ namespace iDisplaySender
                     ScreenCapturer.ExtendSourceKind kind;
                     ScreenCapturer.ExtendRegion(out kind);
                     if (kind == ScreenCapturer.ExtendSourceKind.RightMonitor)
-                        Log("扩展模式：已投屏主屏右侧独立扩展屏（桌面延伸，可拖窗口过去）");
+                        Log("扩展模式：已投屏主屏右侧独立扩展屏（与主屏拼接为统一桌面，窗口可跨屏拖动）");
                     else if (kind == ScreenCapturer.ExtendSourceKind.OtherMonitor)
-                        Log("扩展模式：已投屏副屏（独立桌面延伸）");
+                        Log("扩展模式：已投屏副屏（独立桌面延伸，窗口可跨屏拖动）");
                     else
                         Log("扩展模式：虚拟扩展屏尚未就绪（需管理员授权），临时投屏主屏右侧区域");
                 }
@@ -432,9 +441,18 @@ namespace iDisplaySender
 
             private string CaptureKey()
             {
+                // 显示器拓扑（新增/移除虚拟扩展屏）变化时也触发重建，使扩展桌面自动生效
+                StringBuilder topo = new StringBuilder();
+                try
+                {
+                    foreach (Screen s in Screen.AllScreens)
+                        topo.Append(s.DeviceName).Append(':').Append(s.Bounds.X).Append(',').Append(s.Bounds.Y)
+                            .Append(',').Append(s.Bounds.Width).Append('x').Append(s.Bounds.Height).Append(';');
+                }
+                catch { }
                 return _settings.CaptureSource + "|" + _settings.CaptureIndex + "|" +
                        _settings.TargetTitle + "|" + _settings.ShowCursor + "|" +
-                       _settings.AllowInput + "|" + _settings.Quality;
+                       _settings.AllowInput + "|" + _settings.Quality + "|" + topo;
             }
 
             // ---- 采集编码写循环：帧队列深度 1 ----

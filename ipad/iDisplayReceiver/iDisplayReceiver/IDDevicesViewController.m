@@ -1,6 +1,6 @@
 //
 //  IDDevicesViewController.m
-//  设备主界面：无线连接（局域网发现+手动IP） / 有线连接（USB 数据线，手动填电脑IP）
+//  设备主界面：无线（同网自动发现 / 跨网手动 IP） / 有线（USB 数据线自动识别，无需输入 IP）
 //
 
 #import "IDDevicesViewController.h"
@@ -83,7 +83,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     self.tableView.tableHeaderView = header;
 
     self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"手动连接"
+        [[UIBarButtonItem alloc] initWithTitle:@"输入 IP"
                                          style:UIBarButtonItemStylePlain
                                         target:self
                                         action:@selector(manualConnect:)];
@@ -106,24 +106,25 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     [_discovery clearHosts];
     [self.tableView reloadData];
     [self updateHeaderText];
-    self.navigationItem.rightBarButtonItem.title = (_connMode == IDConnModeWireless) ? @"手动连接" : @"输入 IP";
+    self.navigationItem.rightBarButtonItem.title = @"输入 IP";
 }
 
 - (void)updateHeaderText {
     if (_connMode == IDConnModeWireless) {
-        _headerLabel.text = @"无线连接：同一局域网自动发现电脑；也可输入电脑 IP。";
+        _headerLabel.text = @"无线连接：同一网络自动发现电脑；不同网络可点右上角输入电脑 IP。";
     } else {
-        _headerLabel.text = @"有线连接：用 USB 数据线连接电脑并信任此电脑，再输入电脑 IP。";
+        _headerLabel.text = @"有线连接：插上 USB 数据线并信任此电脑后自动识别，无需输入 IP。";
     }
 }
 
 #pragma mark - 发现回调
 
 - (void)discoveryDidFindHost:(IDHost *)host {
-    // 按当前模式过滤：无线显示 lan/manual，有线显示 usb
+    // 有线模式：Windows 广播的 beacon 来源为 lan，插线后自动识别并直连；无线模式显示 lan/manual
     BOOL show = (_connMode == IDConnModeWireless)
         ? [host.source isEqualToString:@"lan"] || [host.source isEqualToString:@"manual"]
-        : [host.source isEqualToString:@"usb"];
+        : ([host.source isEqualToString:@"lan"] || [host.source isEqualToString:@"usb"] ||
+           [host.source isEqualToString:@"manual"]);
     if (!show) return;
 
     for (IDHost *h in _hosts) {
@@ -131,6 +132,14 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     }
     [_hosts addObject:host];
     [self.tableView reloadData];
+
+    // 有线模式：Windows 检测到 USB 数据线连接（usbReady=YES）后自动进入投屏，无需输入 IP 或点选设备
+    if (_connMode == IDConnModeWired && host.usbReady && [host.source isEqualToString:@"lan"] &&
+        self.navigationController.topViewController == self) {
+        [self openViewerWithHost:host];
+    } else if (_connMode == IDConnModeWired && !host.usbReady) {
+        _headerLabel.text = @"有线连接：请把 USB 数据线连到电脑并信任此电脑，识别后将自动投屏。";
+    }
 }
 
 - (void)discoveryDidFail:(NSString *)message {
@@ -200,13 +209,13 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     [self openViewerWithHost:host];
 }
 
-#pragma mark - 手动连接（无线：手动IP；有线：USB 输入电脑IP）
+#pragma mark - 手动连接（无线跨网段 / 有线备用）
 
 - (void)manualConnect:(id)sender {
-    NSString *title = (_connMode == IDConnModeWireless) ? @"手动连接" : @"有线连接";
+    NSString *title = @"手动连接";
     NSString *msg = (_connMode == IDConnModeWireless)
-        ? @"输入电脑的 IP 地址（同一局域网）"
-        : @"USB 连接后，输入电脑的 IP 地址";
+        ? @"与电脑不在同一网络时，输入电脑的 IP 地址"
+        : @"备用：自动识别失败时输入电脑的 IP 地址";
 
     if ([UIAlertController class]) {
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
@@ -253,6 +262,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 }
 
 - (void)openViewerWithHost:(IDHost *)host {
+    host.transport = (_connMode == IDConnModeWired) ? @"wired" : @"wireless";
     IDViewerViewController *viewer = [[IDViewerViewController alloc] initWithHost:host];
     [self.navigationController pushViewController:viewer animated:YES];
 }

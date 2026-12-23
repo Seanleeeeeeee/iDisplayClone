@@ -72,6 +72,10 @@ namespace iDisplaySender
             _deviceSweepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _deviceSweepTimer.Tick += DeviceSweep;
             _deviceSweepTimer.Start();
+
+            UsbDeviceMonitor.Instance.OnUsbChanged += OnUsbChanged;
+            UsbDeviceMonitor.Instance.Start();
+
             OnLog("服务已启动，等待 iPhone/iPad 接收端...");
             if (_settings.CaptureSource == CaptureMode.Extend) EnsureExtendDisplayAsync();
         }
@@ -90,13 +94,6 @@ namespace iDisplaySender
             ManualIpBox.Text = _settings.LastTargetIp;
 
             CaptureSourceCombo.SelectedIndex = (int)_settings.CaptureSource;
-            BindIpCombo.ItemsSource = LocalIpAddresses();
-            if (!string.IsNullOrEmpty(_settings.BindIp))
-            {
-                for (int i = 0; i < BindIpCombo.Items.Count; i++)
-                    if ((string)BindIpCombo.Items[i] == _settings.BindIp) { BindIpCombo.SelectedIndex = i; break; }
-            }
-            else if (BindIpCombo.Items.Count > 0) BindIpCombo.SelectedIndex = 0;
 
             bool wired = _settings.ConnectMode == ConnectionMode.WiredDirect;
             WiredRadio.IsChecked = wired;
@@ -179,6 +176,7 @@ namespace iDisplaySender
         // ---------- 设备列表（按当前模式实时过滤） ----------
         private void DeviceSweep(object sender, EventArgs e)
         {
+            UsbDeviceMonitor.Instance.CheckChanges();
             DateTime now = DateTime.UtcNow;
             lock (_devicesLock)
             {
@@ -195,7 +193,7 @@ namespace iDisplaySender
                     Name = "手动设备",
                     Ip = _manualIp,
                     Os = "手动添加",
-                    Source = _settings.ConnectMode == ConnectionMode.WiredDirect ? "有线" : "手动",
+                    Source = _settings.ConnectMode == ConnectionMode.WiredDirect ? "USB" : "手动",
                     IsManual = true,
                     LastSeen = now
                 });
@@ -203,18 +201,49 @@ namespace iDisplaySender
             Dispatcher.Invoke(() => RefreshVisibleDevices());
         }
 
+        private void OnUsbChanged(string action)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                int count = UsbDeviceMonitor.Instance.CountAppleDevices();
+                if (action == "attached")
+                {
+                    OnLog("检测到 USB 数据线连接的 iPhone/iPad（" + count + " 台），正在自动识别投屏设备...");
+                    if (_discovery != null) _discovery.NotifyUsbAttached();
+                }
+                else
+                {
+                    OnLog("USB 连接的 iPhone/iPad 已拔出");
+                }
+                UpdateUsbStatus();
+                RefreshVisibleDevices();
+            });
+        }
+
+        private void UpdateUsbStatus()
+        {
+            if (UsbStatusText == null) return;
+            int count = UsbDeviceMonitor.Instance.CountAppleDevices();
+            UsbStatusText.Text = count > 0
+                ? "已识别 USB 连接的 iPhone/iPad（" + count + " 台），等待设备端进入「有线连接」"
+                : "等待 USB 数据线连接...";
+        }
+
         private void OnPeerFound(string name, string ip, string os, string mode)
         {
             Dispatcher.Invoke(() =>
             {
+                bool isWired = string.Equals(mode, "wired", StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(mode, "usb", StringComparison.OrdinalIgnoreCase);
+                if (isWired && UsbDeviceMonitor.Instance.CountAppleDevices() > 0)
+                    OnLog("USB 自动识别到投屏设备: " + (string.IsNullOrEmpty(name) ? "iPhone/iPad" : name) + " (" + ip + ")");
                 if (ContainsIp(_allDevices, ip)) return;
-                bool isWired = string.Equals(mode, "wired", StringComparison.OrdinalIgnoreCase);
                 _allDevices.Add(new PeerDevice
                 {
                     Name = string.IsNullOrEmpty(name) ? "iPhone/iPad" : name,
                     Ip = ip,
                     Os = string.IsNullOrEmpty(os) ? "iOS/iPadOS" : ("iOS " + os),
-                    Source = isWired ? "有线" : "无线",
+                    Source = isWired ? "USB" : "无线",
                     LastSeen = DateTime.UtcNow
                 });
                 RefreshVisibleDevices();
@@ -233,15 +262,15 @@ namespace iDisplaySender
                     if (d.IsManual)
                         match = true;
                     else if (wired)
-                        match = d.Source == "有线" || d.Source == "USB";
+                        match = d.Source == "USB" || d.Source == "有线";
                     else
-                        match = d.Source != "有线" && d.Source != "USB";
+                        match = d.Source != "USB" && d.Source != "有线";
                     if (match) visible.Add(d);
                 }
                 _devices.Clear();
                 foreach (PeerDevice d in visible) _devices.Add(d);
             }
-            NoDevicesText.Visibility = _devices.Count == 0 ? Visibility.Visible :Visibility.Collapsed;
+            NoDevicesText.Visibility = _devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private static bool ContainsIp(ObservableCollection<PeerDevice> list, string ip)
@@ -263,7 +292,7 @@ namespace iDisplaySender
             _manualIp = ip;
             _settings.LastTargetIp = ip;
             _settings.Save();
-            OnLog("已添加手动目标: " + ip + "（设备端需连接本机 IP）");
+            OnLog("已添加手动目标: " + ip + "（备用，通常无需手动输入 IP）");
             RefreshVisibleDevices();
         }
 
@@ -280,18 +309,23 @@ namespace iDisplaySender
             _settings.ConnectMode = WiredRadio.IsChecked == true ? ConnectionMode.WiredDirect : ConnectionMode.AutoDiscover;
             _settings.Save();
             ApplyConnectModeUi();
-            OnLog(_settings.ConnectMode == ConnectionMode.WiredDirect
-                ? "有线连接模式：用 USB 数据线连接设备，在设备端选「有线连接」填本机 IP"
-                : "无线连接模式：同一局域网自动发现，或在设备端输入本机 IP");
+            if (_settings.ConnectMode == ConnectionMode.WiredDirect)
+            {
+                OnLog("有线连接模式：USB 数据线连接后自动识别设备，无需输入 IP");
+                if (_discovery != null) _discovery.NotifyUsbAttached();
+            }
+            else
+            {
+                OnLog("无线连接模式：同一网络自动发现；不同网络可在设备端输入本机 IP");
+            }
         }
 
         private void ApplyConnectModeUi()
         {
             bool wired = WiredRadio.IsChecked == true;
             WiredPanel.Visibility = wired ? Visibility.Visible : Visibility.Collapsed;
-            DeviceList.Visibility = wired ? Visibility.Collapsed : Visibility.Visible;
-            AvailableDevicesTitle.Visibility = wired ? Visibility.Collapsed : Visibility.Visible;
-            AvailableDevicesTitle.Text = wired ? "可用设备（有线 · USB）" : "可用设备（无线 · 局域网）";
+            AvailableDevicesTitle.Text = wired ? "可用设备（USB 自动识别）" : "可用设备（无线 · 局域网）";
+            if (wired) UpdateUsbStatus();
             RefreshVisibleDevices();
         }
 
@@ -306,13 +340,6 @@ namespace iDisplaySender
             catch { }
             if (list.Count == 0) list.Add("127.0.0.1");
             return list;
-        }
-
-        private void BindIpCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-            if (!_initialized) return;
-            _settings.BindIp = BindIpCombo.SelectedItem as string ?? "";
-            _settings.Save();
         }
 
         // ---------- 等待设备连接（可取消） ----------
@@ -451,13 +478,13 @@ namespace iDisplaySender
                     desc = "整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放比率自适应"; break;
                 case CaptureMode.Extend:
                     name = "扩展";
-                    desc = "把 iPad/iPhone 作为 Windows 扩展屏：自动创建独立桌面，可将主屏放不下的窗口拖到接收端显示，触摸直接操作"; break;
+                    desc = "Win10 扩展桌面：把接收端拼接到主屏右侧组成更大虚拟桌面，鼠标与窗口可跨屏移动，触摸可跨回主屏"; break;
                 case CaptureMode.Window:
                     name = string.IsNullOrEmpty(_settings.TargetTitle) ? "窗口" : ("窗口: " + _settings.TargetTitle);
                     desc = "所有已打开的窗口（包括最小化的程序窗口），尺寸随窗口大小自适应"; break;
                 case CaptureMode.SecondScreenOnly:
                     name = "仅第二屏幕投屏";
-                    desc = "电脑屏幕熄屏，接收端显示整个屏幕；触控不唤醒，仅操作电脑键鼠唤醒，Ctrl+Alt+Shift+D 退出"; break;
+                    desc = "投屏后主屏熄屏；接收端触控与外接键鼠均不唤醒主屏，仅电脑本机键鼠唤醒，Ctrl+Alt+Shift+D 退出"; break;
                 default:
                     name = "仅电脑屏幕";
                     desc = "整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放比率自适应"; break;
@@ -556,7 +583,7 @@ namespace iDisplaySender
                         StatusText.Text = "投屏运行中";
                         DisconnectButton.IsEnabled = true;
                         HintText.Text = _settings.CaptureSource == CaptureMode.SecondScreenOnly
-                            ? "电脑屏幕已熄屏，接收端显示整个屏幕；触控不唤醒，操作电脑键鼠唤醒，Ctrl+Alt+Shift+D 退出"
+                            ? "主屏已熄屏，接收端触控/外接键鼠不唤醒；仅电脑本机键鼠唤醒，Ctrl+Alt+Shift+D 退出"
                             : "投屏中，可在 iPhone/iPad 上全屏观看与控制";
                         break;
                     case "listening":
@@ -648,6 +675,8 @@ namespace iDisplaySender
             }
             if (_discovery != null) _discovery.Dispose();
             if (_server != null) _server.Dispose();
+            UsbDeviceMonitor.Instance.OnUsbChanged -= OnUsbChanged;
+            UsbDeviceMonitor.Instance.Dispose();
             DisplayBlanker.ShutdownHooks();
             AppLog.OnMessage = null;
             _settings.Save();

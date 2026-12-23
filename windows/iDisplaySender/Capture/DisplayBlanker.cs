@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -66,6 +67,27 @@ namespace iDisplaySender
             int nCode, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg,
             IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(
+            IntPtr hMonitor, ref MONITORINFOEX lpmi);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct MONITORINFOEX
+        {
+            public uint cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+        private const uint SMTO_ABORTIFHUNG = 0x0002;
         [DllImport("kernel32.dll", CharSet = CharSet.Auto)] private static extern IntPtr GetModuleHandle(string lpModuleName);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint idThread, uint Msg,
@@ -224,14 +246,56 @@ namespace iDisplaySender
             }
         }
 
-        /// <summary>控制显示器电源：on=true 唤醒，on=false 熄屏。</summary>
+        /// <summary>
+        /// 控制显示器电源：只熄/亮物理显示器，跳过虚拟扩展显示器，
+        /// 保证「仅第二屏幕投屏」时主屏真实熄屏而接收端画面与采集不受影响。
+        /// </summary>
         public static void SetMonitorPower(bool on)
         {
             try
             {
                 IntPtr state = on ? new IntPtr(-1) : new IntPtr(2); // -1=开启, 2=关闭
-                SendMessage(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
-                            new IntPtr((int)SC_MONITORPOWER), state);
+                IntPtr msgResult;
+                int sent = 0;
+                List<string> physical = new List<string>();
+                foreach (Screen s in Screen.AllScreens)
+                {
+                    if (!VirtualDisplayManager.IsVirtualMonitor(s.DeviceName))
+                        physical.Add(s.DeviceName);
+                }
+                if (physical.Count == 0)
+                {
+                    SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
+                                       new IntPtr((int)SC_MONITORPOWER), state,
+                                       SMTO_ABORTIFHUNG, 200, out msgResult);
+                    return;
+                }
+                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    IntPtr monitor = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+                    if (monitor == IntPtr.Zero) return true;
+                    MONITORINFOEX mi = new MONITORINFOEX();
+                    mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFOEX));
+                    if (!GetMonitorInfo(monitor, ref mi)) return true;
+                    foreach (string name in physical)
+                    {
+                        if (string.Equals(name, mi.szDevice, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SendMessageTimeout(hWnd, WM_SYSCOMMAND, new IntPtr((int)SC_MONITORPOWER),
+                                               state, SMTO_ABORTIFHUNG, 200, out msgResult);
+                            sent++;
+                            break;
+                        }
+                    }
+                    return sent < physical.Count * 3; // 每块物理屏最多找 3 个窗口，避免广播式开销
+                }, IntPtr.Zero);
+                if (sent == 0)
+                {
+                    SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
+                                       new IntPtr((int)SC_MONITORPOWER), state,
+                                       SMTO_ABORTIFHUNG, 200, out msgResult);
+                }
             }
             catch { }
         }

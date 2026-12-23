@@ -50,6 +50,22 @@ namespace iDisplaySender
             return best;
         }
 
+        /// <summary>判断某个显示器是否为虚拟显示驱动创建的显示器（熄屏时应跳过，避免接收端黑屏）。</summary>
+        public static bool IsVirtualMonitor(string deviceName)
+        {
+            if (string.IsNullOrEmpty(deviceName)) return false;
+            try
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = (uint)Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(deviceName, 0, ref dd, 0)) return false;
+                string id = dd.DeviceID ?? "";
+                return id.IndexOf("MTTVDD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       id.IndexOf(@"ROOT\DISPLAY", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch { return false; }
+        }
+
         /// <summary>任意一块主屏之外的显示器。</summary>
         public static Screen FindAnySecondaryScreen()
         {
@@ -145,6 +161,11 @@ namespace iDisplaySender
         public static void RunSetup(Action<string> log, int clientW, int clientH)
         {
             string result = "FAIL|未知错误";
+            bool elevated = IsElevated();
+            log("虚拟显示安装进程: " + (Environment.Is64BitProcess ? "64-bit" : "32-bit") +
+                " · 管理员=" + elevated);
+            if (!elevated)
+                throw new UnauthorizedAccessException("安装虚拟显示驱动需要管理员权限（请在 UAC 弹窗点击「是」）");
             try
             {
                 string inf = LocateDriverDir();
@@ -165,9 +186,8 @@ namespace iDisplaySender
                 string pnputil = FindPnpUtil();
                 if (string.IsNullOrEmpty(pnputil)) throw new FileNotFoundException("未找到 64 位 pnputil.exe");
                 int addHr = RunProcess(pnputil, "/add-driver \"" + dstInf + "\" /install", 30000);
-                log("pnputil /add-driver 返回 " + addHr);
-                if (addHr == 5 || addHr == -2)
-                    throw new UnauthorizedAccessException("安装虚拟显示驱动需要管理员权限（请在 UAC 弹窗点击「是」）");
+                log("pnputil /add-driver 返回 " + addHr + "（已存在驱动包时也会返回 5，继续创建设备）");
+                if (addHr == -2) throw new TimeoutException("pnputil 安装驱动超时");
 
                 if (!HasRootDevice())
                 {
@@ -331,16 +351,32 @@ namespace iDisplaySender
                 d.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
                 if (!SetupDiCreateDeviceInfo(set, "MttVDD", ref cls, "iDisplayClone Virtual Display",
                                               IntPtr.Zero, DICD_GENERATE_ID, ref d))
-                    return Marshal.GetLastWin32Error();
+                {
+                    int e = Marshal.GetLastWin32Error();
+                    AppLog.Write("SetupDiCreateDeviceInfo 失败: " + e.ToString("X8"));
+                    return e;
+                }
                 byte[] hwid = Encoding.Unicode.GetBytes("Root\\MttVDD\0\0");
                 if (!SetupDiSetDeviceRegistryProperty(set, ref d, SPDRP_HARDWAREID, hwid, (uint)hwid.Length))
-                    return Marshal.GetLastWin32Error();
+                {
+                    int e = Marshal.GetLastWin32Error();
+                    AppLog.Write("SetupDiSetDeviceRegistryProperty 失败: " + e.ToString("X8"));
+                    return e;
+                }
                 if (!SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, ref d))
-                    return Marshal.GetLastWin32Error();
+                {
+                    int e = Marshal.GetLastWin32Error();
+                    AppLog.Write("DIF_REGISTERDEVICE 失败: " + e.ToString("X8"));
+                    return e;
+                }
                 bool reboot;
                 if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, "Root\\MttVDD", infPath,
                                                         INSTALLFLAG_FORCE, out reboot))
-                    return Marshal.GetLastWin32Error();
+                {
+                    int e = Marshal.GetLastWin32Error();
+                    AppLog.Write("UpdateDriverForPlugAndPlayDevices 失败: " + e.ToString("X8"));
+                    return e;
+                }
                 return 0;
             }
             finally { SetupDiDestroyDeviceInfoList(set); }
