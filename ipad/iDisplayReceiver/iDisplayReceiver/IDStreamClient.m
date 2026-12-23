@@ -11,6 +11,9 @@
 #import <unistd.h>
 #import <fcntl.h>
 #import <errno.h>
+#import <string.h>
+#import <sys/time.h>
+#import <sys/select.h>
 
 @interface IDStreamClient () {
     int _sock;

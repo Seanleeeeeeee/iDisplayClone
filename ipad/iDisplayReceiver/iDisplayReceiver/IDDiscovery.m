@@ -6,6 +6,9 @@
 #import "IDProtocol.h"
 #import <UIKit/UIKit.h>
 #import <arpa/inet.h>
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <string.h>
 
 @implementation IDHost
 @end
