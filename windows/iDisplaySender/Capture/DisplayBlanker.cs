@@ -27,7 +27,7 @@ namespace iDisplaySender
         private const uint LLKHF_LOWER_IL_INJECTED = 0x00000020;
         private const uint WM_QUIT = 0x0012;
         private const int HoldSeconds = 30;
-        private const long TouchOffCoalesceTicks = 120 * 10000L; // 120ms 合并补发，防反复开关闪屏
+        private const int HardwareWakeDelayMs = 350; // 硬件输入延迟确认，避免接收端侧键鼠造成亮灭闪屏
 
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT { public int x; public int y; }
@@ -97,7 +97,8 @@ namespace iDisplaySender
         private bool _active;
         private bool _powerOff;
         private DateTime _holdUntil = DateTime.MinValue;
-        private long _lastTouchOffTicks;
+        private DateTime _pendingWakeAt = DateTime.MinValue;
+        private bool _pendingWake;
         private Thread _watchThread;
 
         public bool Active { get { lock (_sync) return _active; } }
@@ -110,7 +111,8 @@ namespace iDisplaySender
                 if (_active) return;
                 _current = this;
                 _active = true;
-                _lastTouchOffTicks = 0;
+                _pendingWake = false;
+                _pendingWakeAt = DateTime.MinValue;
                 _holdUntil = DateTime.MinValue;
                 EnsureHooks();
                 SetMonitorPower(false);
@@ -123,29 +125,39 @@ namespace iDisplaySender
             }
         }
 
-        /// <summary>接收端触摸回传后调用：不唤醒主屏；仅在硬件唤醒保持期内尊重硬件唤醒。</summary>
+        /// <summary>接收端触摸/键鼠回传后调用：立即取消待唤醒，绝不因接收端侧操作唤醒或闪烁主屏。</summary>
         public void AfterTouchInput()
         {
             lock (_sync)
             {
                 if (!_active) return;
-                if (!_powerOff && DateTime.UtcNow < _holdUntil) return; // 硬件键鼠刚唤醒，保持亮屏
-                long now = DateTime.UtcNow.Ticks;
-                if (_lastTouchOffTicks > 0 && now - _lastTouchOffTicks < TouchOffCoalesceTicks) return;
-                _lastTouchOffTicks = now;
-                if (!_powerOff) SetMonitorPower(false);
+                _pendingWake = false; // 接收端活动优先：取消任何尚未生效的硬件唤醒
+                if (_powerOff) return; // 已在熄屏状态，不重复发 SC_MONITORPOWER，避免亮灭闪屏
+                if (DateTime.UtcNow < _holdUntil) return; // 本机硬件刚唤醒的保持期内尊重本机操作
+                SetMonitorPower(false);
                 _powerOff = true;
             }
         }
 
-        /// <summary>用户操作电脑真实键鼠硬件时唤醒，并保持亮屏 30 秒。</summary>
+        /// <summary>
+        /// 检测到真实键鼠硬件输入：延迟 350ms 再唤醒。
+        /// 若期间收到接收端回传输入（AfterTouchInput）则取消唤醒，
+        /// 从而区分「Windows 本机硬件键鼠」与「接收端外接键鼠/触控」，彻底消除闪屏。
+        /// </summary>
         private void OnHardwareActivity()
         {
             lock (_sync)
             {
                 if (!_active) return;
-                if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
-                _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
+                if (_powerOff)
+                {
+                    _pendingWake = true;
+                    _pendingWakeAt = DateTime.UtcNow.AddMilliseconds(HardwareWakeDelayMs);
+                }
+                else
+                {
+                    _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
+                }
             }
         }
 
@@ -153,11 +165,20 @@ namespace iDisplaySender
         {
             while (true)
             {
-                Thread.Sleep(1000);
+                Thread.Sleep(100);
                 lock (_sync)
                 {
                     if (!_active) return;
-                    if (!_powerOff && DateTime.UtcNow >= _holdUntil)
+                    if (_pendingWake)
+                    {
+                        if (DateTime.UtcNow >= _pendingWakeAt)
+                        {
+                            _pendingWake = false;
+                            if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
+                            _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
+                        }
+                    }
+                    else if (!_powerOff && DateTime.UtcNow >= _holdUntil)
                     {
                         SetMonitorPower(false);
                         _powerOff = true;
@@ -173,6 +194,7 @@ namespace iDisplaySender
                 if (!_active) return;
                 _active = false;
                 if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
+                _pendingWake = false;
                 _holdUntil = DateTime.MinValue;
                 if (_current == this) _current = null;
             }

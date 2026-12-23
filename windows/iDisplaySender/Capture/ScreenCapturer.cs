@@ -11,7 +11,7 @@ namespace iDisplaySender
 {
     /// <summary>
     /// 屏幕/窗口采集（参考 Win10 投影）：
-    /// 仅电脑屏幕=整个虚拟桌面；扩展=主屏右侧区域；窗口=所有已打开窗口（含最小化）；
+    /// 仅电脑屏幕=整个虚拟桌面；扩展=主屏之外的独立扩展显示器；窗口=所有已打开窗口（含最小化）；
     /// 仅第二屏幕投屏=电脑熄屏但采集整个虚拟桌面。
     /// 兼容 Win7/8/10/11 与多显示器。
     /// </summary>
@@ -149,8 +149,8 @@ namespace iDisplaySender
             return items;
         }
 
-        /// <summary>扩展源类型：右侧扩展屏 / 其他位置副屏 / 主屏右侧兼容区域。</summary>
-        internal enum ExtendSourceKind { RightMonitor, OtherMonitor, PrimaryRightArea }
+        /// <summary>扩展源类型：右侧独立扩展屏 / 其他位置副屏 / 尚未就绪（不伪装为主屏裁切）。</summary>
+        internal enum ExtendSourceKind { RightMonitor, OtherMonitor, None }
 
         /// <summary>仅主屏右侧的显示器（物理副屏或虚拟扩展屏）。</summary>
         public static List<Screen> RightSideScreens()
@@ -166,9 +166,9 @@ namespace iDisplaySender
             return list;
         }
 
-        /// <summary>扩展模式始终采集主屏之外的独立显示器（物理或自动创建的虚拟扩展屏），
+        /// <summary>扩展模式只采集主屏之外的独立显示器（物理或自动创建的虚拟扩展屏），
         /// 使接收端成为 Windows 真正的桌面延伸，可将窗口拖过去显示、触摸直接操作。
-        /// 仅在虚拟扩展屏尚未就绪（如用户拒绝管理员授权）时临时回退主屏右侧区域，不黑屏。</summary>
+        /// 若独立桌面尚未就绪则返回空区域并明确报告，绝不把主屏右侧区域放大/裁切伪装成扩展屏。</summary>
         public static Rectangle ExtendRegion(out ExtendSourceKind kind)
         {
             Screen target = VirtualDisplayManager.FindTargetScreen();
@@ -179,13 +179,8 @@ namespace iDisplaySender
                 kind = right ? ExtendSourceKind.RightMonitor : ExtendSourceKind.OtherMonitor;
                 return target.Bounds;
             }
-            kind = ExtendSourceKind.PrimaryRightArea;
-            if (primary == null) return SystemInformation.VirtualScreen;
-            Rectangle p = primary.Bounds;
-            int w = Math.Max(64, Math.Min(p.Width / 2, (int)(p.Height * 1.6)));
-            w -= w % 2;
-            int h = p.Height - p.Height % 2;
-            return Rectangle.FromLTRB(p.Right - w, p.Top, p.Right, p.Top + h);
+            kind = ExtendSourceKind.None;
+            return Rectangle.Empty;
         }
 
         /// <summary>系统显示缩放比率（100% = 1.0，150% = 1.5，200% = 2.0）。</summary>

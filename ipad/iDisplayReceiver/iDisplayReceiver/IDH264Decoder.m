@@ -17,6 +17,8 @@
     VTDecompressionSessionRef _session;
     CMVideoFormatDescriptionRef _formatDesc;
     BOOL _hasSPSPPS;
+    NSData *_lastSPS;
+    NSData *_lastPPS;
     NSLock *_lock;
 }
 @end
@@ -174,29 +176,49 @@ static NSData *IDPackAVCC(NSArray *nals) {
     VTDecodeInfoFlags infoFlags = 0;
     st = VTDecompressionSessionDecodeFrame(_session, sampleBuf, flags, NULL, &infoFlags);
     CFRelease(sampleBuf);
+    if (st != noErr) {
+        // 解码会话异常（例如发送端重建编码器后参考帧断裂）：重置会话，下一帧用新 SPS/PPS 自愈
+        if (_session) { VTDecompressionSessionInvalidate(_session); CFRelease(_session); _session = NULL; }
+        [_lock unlock];
+        return NO;
+    }
     [_lock unlock];
-    return st == noErr;
+    return YES;
 }
 
 - (void)buildFormatDescriptionWithSPS:(NSData *)sps PPS:(NSData *)pps {
+    CMVideoFormatDescriptionRef newDesc = NULL;
     const uint8_t *spsBytes = sps.bytes;
     const uint8_t *ppsBytes = pps.bytes;
     size_t spsLen = sps.length, ppsLen = pps.length;
     const uint8_t *params[] = { spsBytes, ppsBytes };
     size_t sizes[] = { spsLen, ppsLen };
     OSStatus st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-        kCFAllocatorDefault, 2, params, sizes, 4, &_formatDesc);
+        kCFAllocatorDefault, 2, params, sizes, 4, &newDesc);
     if (st != noErr) {
         // 部分老设备参数集带起始码，尝试剥离后再建
         NSData *sps2 = [self stripStartCode:sps];
         NSData *pps2 = [self stripStartCode:pps];
         const uint8_t *p2[] = { sps2.bytes, pps2.bytes };
         size_t s2[] = { sps2.length, pps2.length };
-        if (CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault, 2, p2, s2, 4, &_formatDesc) == noErr)
-            _hasSPSPPS = YES;
-    } else {
-        _hasSPSPPS = YES;
+        st = CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault, 2, p2, s2, 4, &newDesc);
+        if (st == noErr) { sps = sps2; pps = pps2; }
     }
+    if (st != noErr) return;
+
+    // 参数集相同则保持现有 session（每次 IDR 都重建 session 会导致画面停住）
+    if (_formatDesc && [_lastSPS isEqualToData:sps] && [_lastPPS isEqualToData:pps]) {
+        CFRelease(newDesc);
+        return;
+    }
+    // 分辨率/码率/编码器重建导致参数集变化：必须同步重建 VTDecompressionSession，
+    // 否则旧 session 仍按旧 formatDesc 解码，接收端画面不再更新。
+    if (_session) { VTDecompressionSessionInvalidate(_session); CFRelease(_session); _session = NULL; }
+    if (_formatDesc) { CFRelease(_formatDesc); _formatDesc = NULL; }
+    _formatDesc = newDesc;
+    _lastSPS = sps;
+    _lastPPS = pps;
+    _hasSPSPPS = YES;
 }
 
 - (NSData *)stripStartCode:(NSData *)data {
@@ -208,7 +230,7 @@ static NSData *IDPackAVCC(NSArray *nals) {
 }
 
 - (void)createSession {
-    if (_session) VTDecompressionSessionInvalidate(_session);
+    if (_session) { VTDecompressionSessionInvalidate(_session); CFRelease(_session); _session = NULL; }
 
     NSDictionary *attrs = @{
         (__bridge id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
@@ -231,6 +253,8 @@ static NSData *IDPackAVCC(NSArray *nals) {
     if (_session) { VTDecompressionSessionInvalidate(_session); CFRelease(_session); _session = NULL; }
     if (_formatDesc) { CFRelease(_formatDesc); _formatDesc = NULL; }
     _hasSPSPPS = NO;
+    _lastSPS = nil;
+    _lastPPS = nil;
     [_lock unlock];
 }
 

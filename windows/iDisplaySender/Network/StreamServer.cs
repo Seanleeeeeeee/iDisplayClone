@@ -338,14 +338,15 @@ namespace iDisplaySender
                 {
                     _lastPongTicks = DateTime.UtcNow.Ticks;
                 }
-                else if (msg.Cmd == "input" && _allowInput)
+                else if (msg.Cmd == "input")
                 {
-                    InputInjector.Apply(msg.X ?? 0, msg.Y ?? 0, msg.Action ?? "move",
-                                        msg.Dx ?? 0, msg.Dy ?? 0,
-                                        _capturer != null ? _capturer.Region : Rectangle.Empty,
-                                        _settings.CaptureSource == CaptureMode.Extend);
-                    // 接收端触控/外接键鼠回传后补发熄屏，保证非 Windows 端硬件输入不唤醒主屏
+                    // 接收端触控/外接键鼠回传一律取消待唤醒，保证非发射端 Windows 的操作不唤醒主屏
                     _blanker.AfterTouchInput();
+                    if (_allowInput)
+                        InputInjector.Apply(msg.X ?? 0, msg.Y ?? 0, msg.Action ?? "move",
+                                            msg.Dx ?? 0, msg.Dy ?? 0,
+                                            _capturer != null ? _capturer.Region : Rectangle.Empty,
+                                            _settings.CaptureSource == CaptureMode.Extend);
                 }
                 else if (msg.Cmd == "set_quality")
                 {
@@ -419,7 +420,8 @@ namespace iDisplaySender
                     else if (kind == ScreenCapturer.ExtendSourceKind.OtherMonitor)
                         Log("扩展模式：已投屏副屏（独立桌面延伸，窗口可跨屏拖动）");
                     else
-                        Log("扩展模式：虚拟扩展屏尚未就绪（需管理员授权），临时投屏主屏右侧区域");
+                        Log("扩展模式：Windows 独立扩展桌面尚未就绪（" + VirtualDisplayManager.LastStatus +
+                            "）；已停止画面发送而非放大裁切主屏，请批准 UAC 或重启虚拟显示设备后重选「扩展」");
                 }
                 if (!_capturer.HasValidSource && _settings.CaptureSource == CaptureMode.Window)
                     Log("未检测到已打开的窗口，请打开程序后刷新列表");
@@ -629,7 +631,8 @@ namespace iDisplaySender
                             bool changed = nextFps != _activeFps || nextScale != _adaptiveScale;
                             _activeFps = nextFps;
                             _adaptiveScale = nextScale;
-                            _activeQuality = Math.Max(_profile.MinMjpegQuality, _activeQuality - 4);
+                            if (changed)
+                                _activeQuality = Math.Max(_profile.MinMjpegQuality, _activeQuality - 4);
                             _activeBitrate = _profile.RecommendBitrateKbps(_width, _height, _activeFps);
                             slowSamples = 0; fastSamples = 0;
                             if (changed)
@@ -662,8 +665,10 @@ namespace iDisplaySender
                             }
                         }
                     }
-                    else
+                    else if (!_settings.AdaptiveQuality)
                     {
+                        // 预热期（_warmupFrames > 0）绝不能重置 _activeFps，
+                        // 否则每次重建编码器后都会把降档后的帧率改回初始值，导致每隔几秒无限重建、接收端画面卡顿/停帧。
                         _activeFps = _fps;
                         _activeBitrate = _settings.BitrateKbps;
                     }
@@ -703,9 +708,10 @@ namespace iDisplaySender
                         {
                             System.Drawing.Color c = bmp.GetPixel(x, y);
                             count++;
-                            if (c.R < 8 && c.G < 8 && c.B < 8) dark++;
+                            if (c.R < 24 && c.G < 24 && c.B < 24) dark++;
                         }
-                    return count > 0 && dark * 100 / count >= 98;
+                    // 熄屏后部分显卡残留任务栏/光标像素，阈值过严会误判为正常画面导致接收端闪黑
+                    return count > 0 && dark * 100 / count >= 90;
                 }
                 catch { return false; }
             }

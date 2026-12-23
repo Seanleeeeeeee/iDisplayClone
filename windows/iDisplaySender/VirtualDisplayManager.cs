@@ -194,18 +194,26 @@ namespace iDisplaySender
                 if (!HasRootDevice())
                 {
                     int devHr = CreateRootDevice(dstInf);
-                    log("创建 Root\\MttVDD 设备返回 " + devHr);
+                    log("创建 Root\\MttVDD 设备返回 " + devHr + DescribeWin32Error(devHr));
                     if (devHr != 0)
                     {
                         // 驱动已注册但设备创建失败，尝试 devcon 或直接给出诊断
                         throw new InvalidOperationException("创建虚拟显示设备失败 (Win32=" + devHr +
                             DescribeWin32Error(devHr) + ")");
                     }
+                    Thread.Sleep(1500); // 等 UMDF 设备完成首次初始化
                 }
                 else log("Root\\MttVDD 设备已存在");
 
+                // 关键：主动重启 Root\MTTVDD 设备触发 IddCx 重新枚举显示器目标。
+                // 仅 pnputil /add-driver + SetupAPI 创建设备时，Windows 常不会立即枚举出活动显示器。
+                int rstHr = RunProcess(pnputil, "/restart-device \"ROOT\\MTTVDD\\0000\"", 30000);
+                log("pnputil /restart-device 返回 " + rstHr);
+                string adapter = FindVirtualAdapter();
+                log("MttVDD 显示适配器: " + (adapter ?? "尚未枚举"));
+
                 // 等待 IddCx 枚举出新的显示器目标
-                for (int i = 0; i < 20; i++)
+                for (int i = 0; i < 40; i++)
                 {
                     if (FindTargetScreen() != null) break;
                     Thread.Sleep(250);
@@ -215,7 +223,8 @@ namespace iDisplaySender
                 Screen s = FindTargetScreen();
                 result = s != null
                     ? "OK|虚拟扩展屏已就绪 " + s.Bounds.Width + "x" + s.Bounds.Height + " @" + s.Bounds.X + "," + s.Bounds.Y
-                    : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器，请在「显示设置」中选择「扩展这些显示器」";
+                    : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器（适配器=" + (adapter ?? "无") +
+                      "，拓扑返回=" + cfgHr + "），请在「显示设置」中启用该虚拟显示器或重启电脑";
             }
             catch (Exception ex)
             {
@@ -449,12 +458,27 @@ namespace iDisplaySender
         private static extern int ChangeDisplaySettingsEx(string lpszDeviceName, IntPtr lpDevMode,
                                                            IntPtr hwnd, uint dwflags, IntPtr lParam);
 
+        /// <summary>在 GDI 显示适配器列表中查找 MttVDD 虚拟显示器适配器（即使尚未连接到桌面）。</summary>
+        private static string FindVirtualAdapter()
+        {
+            for (uint i = 0; ; i++)
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = (uint)Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                string id = dd.DeviceID ?? "";
+                if (id.IndexOf("MTTVDD", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return dd.DeviceName;
+            }
+            return null;
+        }
+
         private static int ConfigureExtendTopology(int clientW, int clientH)
         {
             Screen primary = Screen.PrimaryScreen;
             if (primary == null) return -1;
             string primaryName = null;
-            string secondaryName = null;
+            string secondaryName = FindVirtualAdapter();
             DEVMODE bestMode = new DEVMODE();
             bool foundMode = false;
             double aspect = clientW > 64 && clientH > 64 ? (double)clientW / clientH : 4.0 / 3.0;
@@ -469,13 +493,16 @@ namespace iDisplaySender
                 if (string.IsNullOrEmpty(dd.DeviceName)) continue;
                 DEVMODE dm = new DEVMODE();
                 dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
-                if (!EnumDisplaySettings(dd.DeviceName, ENUM_CURRENT_SETTINGS, ref dm)) continue;
-                if (dm.dmPositionX == primary.Bounds.X && dm.dmPositionY == primary.Bounds.Y)
+                if (EnumDisplaySettings(dd.DeviceName, ENUM_CURRENT_SETTINGS, ref dm) &&
+                    dm.dmPositionX == primary.Bounds.X && dm.dmPositionY == primary.Bounds.Y)
                     primaryName = dd.DeviceName;
-                else if (secondaryName == null)
+                if (secondaryName == null &&
+                    (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0 &&
+                    !string.Equals(dd.DeviceName, primaryName, StringComparison.OrdinalIgnoreCase))
                     secondaryName = dd.DeviceName;
             }
             if (string.IsNullOrEmpty(secondaryName)) return -2;
+            AppLog.Write("配置扩展桌面: " + secondaryName + "（主屏 " + (primaryName ?? "?") + "）");
 
             // 在驱动支持的分辨率中挑一个与接收端屏幕比例最接近、清晰度最高的模式
             for (int m = 0; ; m++)
@@ -489,7 +516,15 @@ namespace iDisplaySender
                                - dm.dmPelsWidth * 0.0003;
                 if (score < bestScore) { bestScore = score; bestMode = dm; foundMode = true; }
             }
-            if (!foundMode) return -3;
+            if (!foundMode)
+            {
+                // 未连接的虚拟适配器可能枚举不到当前模式，直接尝试驱动配置中的标准模式
+                bestMode = new DEVMODE();
+                bestMode.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                bestMode.dmPelsWidth = (uint)(aspect > 1.3 ? 1920 : 1600);
+                bestMode.dmPelsHeight = (uint)(aspect > 1.3 ? 1080 : 1200);
+                bestMode.dmDisplayFrequency = 60;
+            }
 
             bestMode.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
             bestMode.dmPositionX = primary.Bounds.Right;

@@ -427,7 +427,7 @@ namespace iDisplaySender
                     ? "Windows 扩展屏已就绪：" + region.Width + "x" + region.Height + "（可把窗口拖到接收端）"
                     : (kind == ScreenCapturer.ExtendSourceKind.OtherMonitor
                         ? "检测到副屏：" + region.Width + "x" + region.Height + "（独立桌面延伸）"
-                        : "正在准备虚拟扩展屏（首次需管理员授权），完成后即可把窗口拖到接收端");
+                        : "扩展桌面尚未就绪（需批准一次 UAC 并重启虚拟显示设备），就绪后即可把窗口拖到接收端；不会裁切放大主屏区域");
                 return;
             }
             CaptureTargetLabel.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;

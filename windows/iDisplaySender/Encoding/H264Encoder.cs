@@ -16,8 +16,7 @@ namespace iDisplaySender
         private IMFTransform _mft;
         private IMFMediaType _inType;
         private IMFMediaType _outType;
-        private IMFSample _outSample;
-        private IMFMediaBuffer _outBuffer;
+        private uint _outBufferSize;
         private int _width, _height, _fps, _bitrate;
         private long _frameIndex;
         private bool _coInited;
@@ -88,13 +87,11 @@ namespace iDisplaySender
                 if (!TrySetInputType(new Guid("56555949-0000-0010-8000-00AA00389B71"))) // IYUV
                     throw new InvalidOperationException("编码器不支持 NV12/IYUV 输入");
 
-            // 预建输出 sample
+            // 记录输出缓冲区大小；每帧必须创建全新的 IMFSample/IMFMediaBuffer，
+            // 复用 sample 会导致 ConvertToContiguousBuffer 后 MFT 输出状态损坏、几秒后停止产出帧。
             MFT_OUTPUT_STREAM_INFO info;
             Check(_mft.GetOutputStreamInfo(0, out info), "获取输出流信息");
-            uint outSize = info.cbSize > 0 ? info.cbSize : (uint)(_width * _height * 3);
-            Check(MF.MFCreateSample(out _outSample), "创建输出 sample");
-            Check(MF.MFCreateMemoryBuffer(outSize, out _outBuffer), "创建输出 buffer");
-            Check(_outSample.AddBuffer(_outBuffer), "附加输出 buffer");
+            _outBufferSize = info.cbSize > 0 ? info.cbSize : (uint)(_width * _height * 3);
         }
 
         private bool TrySetInputType(Guid subtype)
@@ -150,36 +147,62 @@ namespace iDisplaySender
                 Marshal.ReleaseComObject(inSample);
                 if (hr < 0) return false;
 
+                // 每帧新建输出 sample + buffer，并在 finally 中完整释放，避免复用导致编码停帧
+                IMFSample outSample = null;
+                IntPtr outSamplePtr = IntPtr.Zero;
                 MFT_OUTPUT_DATA_BUFFER[] outputs = new MFT_OUTPUT_DATA_BUFFER[1];
-                outputs[0].dwStreamID = 0;
-                IntPtr outSamplePtr = Marshal.GetIUnknownForObject(_outSample);
-                outputs[0].pSample = outSamplePtr;
-                uint status;
                 try
                 {
+                    Check(MF.MFCreateSample(out outSample), "创建输出 sample");
+                    IMFMediaBuffer outBuf;
+                    Check(MF.MFCreateMemoryBuffer(_outBufferSize, out outBuf), "创建输出 buffer");
+                    int addHr = outSample.AddBuffer(outBuf);
+                    Marshal.ReleaseComObject(outBuf);
+                    Check(addHr, "附加输出 buffer");
+
+                    outputs[0].dwStreamID = 0;
+                    outSamplePtr = Marshal.GetIUnknownForObject(outSample);
+                    outputs[0].pSample = outSamplePtr;
+                    uint status;
                     hr = _mft.ProcessOutput(0, 1, outputs, out status);
+                    if (hr == MF.MF_E_TRANSFORM_NEED_MORE_INPUT) return false;
+                    if (hr < 0) return false;
+
+                    // MFT 可能替换 pSample，以实际返回的 sample 为准
+                    IntPtr activePtr = outputs[0].pSample != IntPtr.Zero ? outputs[0].pSample : outSamplePtr;
+                    IMFSample activeSample = activePtr == outSamplePtr
+                        ? outSample : (IMFSample)Marshal.GetObjectForIUnknown(activePtr);
+                    try
+                    {
+                        IMFMediaBuffer encBuf;
+                        Check(activeSample.ConvertToContiguousBuffer(out encBuf), "读取编码 buffer");
+                        IntPtr ep; uint emax, ecur;
+                        encBuf.Lock(out ep, out emax, out ecur);
+                        try
+                        {
+                            outData = new byte[ecur];
+                            Marshal.Copy(ep, outData, 0, (int)ecur);
+                        }
+                        finally { encBuf.Unlock(); }
+                        Marshal.ReleaseComObject(encBuf);
+                    }
+                    finally
+                    {
+                        if (!object.ReferenceEquals(activeSample, outSample))
+                            Marshal.ReleaseComObject(activeSample);
+                    }
+
+                    isKeyframe = Protocol.IsH264Keyframe(outData, outData.Length);
+                    _frameIndex++;
+                    return outData.Length > 0;
                 }
                 finally
                 {
                     if (outputs[0].pSample != IntPtr.Zero && outputs[0].pSample != outSamplePtr)
                         Marshal.Release(outputs[0].pSample);
-                    Marshal.Release(outSamplePtr);
+                    if (outSamplePtr != IntPtr.Zero) Marshal.Release(outSamplePtr);
+                    if (outSample != null) Marshal.ReleaseComObject(outSample);
                 }
-                if (hr == MF.MF_E_TRANSFORM_NEED_MORE_INPUT) return false;
-                if (hr < 0) return false;
-
-                IMFMediaBuffer encBuf;
-                Check(_outSample.ConvertToContiguousBuffer(out encBuf), "读取编码 buffer");
-                IntPtr ep; uint emax, ecur;
-                encBuf.Lock(out ep, out emax, out ecur);
-                outData = new byte[ecur];
-                Marshal.Copy(ep, outData, 0, (int)ecur);
-                encBuf.Unlock();
-                Marshal.ReleaseComObject(encBuf);
-
-                isKeyframe = Protocol.IsH264Keyframe(outData, outData.Length);
-                _frameIndex++;
-                return outData.Length > 0;
             }
             catch
             {
@@ -237,8 +260,6 @@ namespace iDisplaySender
 
         public void Dispose()
         {
-            if (_outBuffer != null) { Marshal.ReleaseComObject(_outBuffer); _outBuffer = null; }
-            if (_outSample != null) { Marshal.ReleaseComObject(_outSample); _outSample = null; }
             if (_inType != null) { Marshal.ReleaseComObject(_inType); _inType = null; }
             if (_outType != null) { Marshal.ReleaseComObject(_outType); _outType = null; }
             if (_mft != null) { Marshal.ReleaseComObject(_mft); _mft = null; }

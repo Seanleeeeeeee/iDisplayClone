@@ -7,10 +7,12 @@
 #import <ImageIO/ImageIO.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreImage/CoreImage.h>
+#import <libkern/OSAtomic.h>
 
 @interface IDVideoView () {
     CALayer *_videoLayer;
     CVPixelBufferRef _lastBuffer;
+    volatile int64_t _frameSeq;
 }
 @end
 
@@ -38,29 +40,38 @@
 
 - (void)displayPixelBuffer:(CVPixelBufferRef)pixelBuffer {
     if (!pixelBuffer) return;
-    // 用 CIContext 从 CVPixelBuffer 生成 CGImage（iOS 8 兼容路径）
+    // 复用 CIContext（每帧新建代价极高，易造成解码回调积压、画面几秒后停住）
+    static CIContext *sharedCtx = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ sharedCtx = [CIContext contextWithOptions:nil]; });
     CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
     if (!ciImage) return;
 
-    CIContext *ctx = [CIContext contextWithOptions:nil];
-    CGImageRef cgImage = [ctx createCGImage:ciImage
-                                   fromRect:CGRectMake(0, 0,
-                                           CVPixelBufferGetWidth(pixelBuffer),
-                                           CVPixelBufferGetHeight(pixelBuffer))];
+    CGImageRef cgImage = [sharedCtx createCGImage:ciImage
+                                         fromRect:CGRectMake(0, 0,
+                                                 CVPixelBufferGetWidth(pixelBuffer),
+                                                 CVPixelBufferGetHeight(pixelBuffer))];
     if (!cgImage) return;
 
     UIImage *image = [UIImage imageWithCGImage:cgImage];
     CGImageRelease(cgImage);
-    [self performSelectorOnMainThread:@selector(setImageOnLayer:)
-                           withObject:image waitUntilDone:NO];
+    [self renderLatestImage:image];
 }
 
 - (void)displayJPEG:(NSData *)jpegData {
     if (!jpegData) return;
     UIImage *image = [UIImage imageWithData:jpegData];
     if (!image) return;
-    [self performSelectorOnMainThread:@selector(setImageOnLayer:)
-                           withObject:image waitUntilDone:NO];
+    [self renderLatestImage:image];
+}
+
+/// 只渲染最新帧，丢弃主线程队列中过期帧，避免高帧率下积压导致画面停滞
+- (void)renderLatestImage:(UIImage *)image {
+    int64_t seq = OSAtomicIncrement64(&_frameSeq);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (OSAtomicAdd64(0, &_frameSeq) != seq) return;
+        [self setImageOnLayer:image];
+    });
 }
 
 - (void)setImageOnLayer:(UIImage *)image {
