@@ -18,7 +18,11 @@ if errorlevel 1 (
 )
 
 set "SRC=%CD%\assets\virtual-display\driver"
-set "DST=%ProgramFiles%\iDisplayClone\VirtualDisplay"
+rem On 64-bit Windows, %ProgramW6432% always points to C:\Program Files even
+rem when this batch runs inside a 32-bit cmd.exe (SysWOW64 redirection).
+set "PF64=%ProgramW6432%"
+if not defined PF64 set "PF64=%ProgramFiles%"
+set "DST=%PF64%\iDisplayClone\VirtualDisplay"
 if not exist "%SRC%\MttVDD.inf" (
   echo [ERROR] Driver files missing: %SRC%\MttVDD.inf
   pause
@@ -29,8 +33,18 @@ if not exist "%DST%" mkdir "%DST%"
 copy /Y "%SRC%\*" "%DST%\" >nul
 echo [1/3] Driver copied to: %DST%
 
-echo [2/3] Installing driver package...
-pnputil /add-driver "%DST%\MttVDD.inf" /install
+echo [2/3] Locating 64-bit pnputil.exe...
+set "PNPUTIL="
+if exist "%SystemRoot%\Sysnative\pnputil.exe" set "PNPUTIL=%SystemRoot%\Sysnative\pnputil.exe"
+if not defined PNPUTIL if exist "%SystemRoot%\System32\pnputil.exe" set "PNPUTIL=%SystemRoot%\System32\pnputil.exe"
+if not defined PNPUTIL (
+  echo [ERROR] pnputil.exe not found in Sysnative or System32.
+  echo         This installer requires Windows 8 or newer (64-bit recommended).
+  pause
+  exit /b 1
+)
+echo      Using: %PNPUTIL%
+"%PNPUTIL%" /add-driver "%DST%\MttVDD.inf" /install
 if errorlevel 1 (
   echo [ERROR] pnputil failed. Please check Windows Driver Signature Enforcement.
   pause
@@ -39,7 +53,7 @@ if errorlevel 1 (
 
 echo [3/3] Creating virtual display device...
 set "DEVCON="
-for %%P in ("%ProgramFiles%\Windows Kits\10\Tools\x64\devcon.exe" "%WINDIR%\System32\devcon.exe") do (
+for %%P in ("%PF64%\Windows Kits\10\Tools\x64\devcon.exe" "%SystemRoot%\System32\devcon.exe") do (
   if exist %%~P set "DEVCON=%%~P"
 )
 if defined DEVCON (

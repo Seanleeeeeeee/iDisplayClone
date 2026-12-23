@@ -12,6 +12,22 @@ namespace iDisplaySender
     internal static class InputInjector
     {
         public const ulong TouchMagic = 0x49445350434C4945UL;
+        /// <summary>32 位进程无法把 64 位魔数放进 UIntPtr，退回低 32 位避免 OverflowException。</summary>
+        public static UIntPtr TouchMagicPtr
+        {
+            get
+            {
+                return UIntPtr.Size == 8
+                    ? new UIntPtr(TouchMagic)
+                    : new UIntPtr(unchecked((uint)TouchMagic));
+            }
+        }
+        public static bool IsTouchMagic(UIntPtr value)
+        {
+            return UIntPtr.Size == 8
+                ? value.ToUInt64() == TouchMagic
+                : value.ToUInt32() == unchecked((uint)TouchMagic);
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct INPUT
@@ -61,7 +77,7 @@ namespace iDisplaySender
                 mouseData = mouseData,
                 dwFlags = flags,
                 time = 0,
-                dwExtraInfo = new UIntPtr(TouchMagic)
+                dwExtraInfo = TouchMagicPtr
             };
             SendInput(1, new INPUT[] { input }, Marshal.SizeOf(typeof(INPUT)));
         }

@@ -182,6 +182,18 @@ namespace iDisplaySender
 
             private void Log(string m) { Action<string> h = OnLog; if (h != null) h(m); }
 
+            private static string FirstStackFrame(Exception ex)
+            {
+                try
+                {
+                    string st = ex.StackTrace;
+                    if (string.IsNullOrEmpty(st)) return "";
+                    string[] lines = st.Split('\n');
+                    return lines.Length > 0 ? lines[0].Trim() : "";
+                }
+                catch { return ""; }
+            }
+
             // ---- 读取控制消息（hello / pong / input / bye）----
             private void ReadLoop()
             {
@@ -193,7 +205,13 @@ namespace iDisplaySender
                         if (!ReadExact(header, 0, header.Length)) break;
                         FrameHeader fh;
                         if (!Protocol.TryReadHeader(header, 0, out fh)) { Log("收到非法帧头"); break; }
-                        byte[] payload = new byte[fh.PayloadLen];
+                        // 防止异常帧头里的 uint 长度转成 int 数组长度时抛出 OverflowException
+                        if (fh.PayloadLen > 32 * 1024 * 1024)
+                        {
+                            Log("帧长度异常(" + fh.PayloadLen + ")，断开连接");
+                            break;
+                        }
+                        byte[] payload = new byte[(int)fh.PayloadLen];
                         if (!ReadExact(payload, 0, payload.Length)) break;
                         if (fh.Type == Protocol.TypeControl)
                         {
@@ -201,7 +219,12 @@ namespace iDisplaySender
                             if (msg != null) HandleControl(msg);
                         }
                     }
-                    catch (Exception ex) { Log("读取异常: " + ex.Message); break; }
+                    catch (Exception ex)
+                    {
+                        Log("读取异常: " + ex.GetType().Name + ": " + ex.Message +
+                            " @" + FirstStackFrame(ex));
+                        break;
+                    }
                 }
                 if (_running) CloseFromRemote();
             }
@@ -220,10 +243,12 @@ namespace iDisplaySender
 
             private void HandleControl(ControlMessage msg)
             {
+                try
+                {
                 if (msg.Cmd == "hello")
                 {
-                    _clientScreenW = msg.ScreenW ?? 1920;
-                    _clientScreenH = msg.ScreenH ?? 1080;
+                    _clientScreenW = Clamp(msg.ScreenW ?? 1920, 320, 7680);
+                    _clientScreenH = Clamp(msg.ScreenH ?? 1080, 320, 4320);
                     _fps = _settings.Fps > 0 ? _settings.Fps : 30;
                     _bitrateKbps = _settings.BitrateKbps;
                     _activeFps = _fps;
@@ -307,6 +332,12 @@ namespace iDisplaySender
                     Log("对端主动断开: " + (msg.Reason ?? ""));
                     CloseFromRemote();
                 }
+                }
+                catch (Exception ex)
+                {
+                    Log("控制消息处理异常(" + (msg.Cmd ?? "?") + "): " + ex.GetType().Name +
+                        ": " + ex.Message + " @" + FirstStackFrame(ex));
+                }
             }
 
             private string ChooseCodec(string[] clientCodecs)
@@ -379,7 +410,7 @@ namespace iDisplaySender
                 int[] fpsSteps = { 15, 20, 24, 30, 60 };
                 while (_running)
                 {
-                    if (_encoder == null) { Thread.Sleep(20); continue; }
+                    if (_encoder == null || _capturer == null) { Thread.Sleep(20); continue; }
 
                     // 投屏源/窗口/触摸权限/画质档位变更即时生效，无需重新连接
                     if (_capturer != null && _captureKey != CaptureKey())
@@ -469,7 +500,12 @@ namespace iDisplaySender
                             }
                         }
                     }
-                    catch (Exception ex) { Log("采集/编码异常: " + ex.Message); }
+                    catch (Exception ex)
+                    {
+                        if (_running)
+                            Log("采集/编码异常: " + ex.GetType().Name + ": " + ex.Message +
+                                " @" + FirstStackFrame(ex));
+                    }
 
                     byte[] frame; byte type, flags;
                     lock (_frameLock)
@@ -511,7 +547,7 @@ namespace iDisplaySender
                             _activeFps = next;
                             _activeBitrate = Math.Max(800, _activeBitrate * 4 / 5);
                             slowSamples = 0;
-                            RebuildEncoder();
+                            try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
                             Log("网络自适应：降至 " + _activeFps + " fps / " + _activeBitrate + " kbps");
                         }
                         else if (fastSamples >= 60 && _activeFps < _fps)
@@ -521,7 +557,7 @@ namespace iDisplaySender
                             _activeFps = next;
                             _activeBitrate = Math.Min(_settings.BitrateKbps, _activeBitrate * 11 / 10);
                             fastSamples = 0;
-                            RebuildEncoder();
+                            try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
                             Log("网络自适应：升至 " + _activeFps + " fps / " + _activeBitrate + " kbps");
                         }
                     }
@@ -637,6 +673,11 @@ namespace iDisplaySender
                 _running = false;
                 Action h = OnDisconnected; if (h != null) h();
                 Close();
+            }
+
+            private static int Clamp(int v, int lo, int hi)
+            {
+                return v < lo ? lo : (v > hi ? hi : v);
             }
 
             private static string CaptureSourceName(CaptureMode mode)

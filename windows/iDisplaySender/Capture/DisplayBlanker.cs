@@ -164,7 +164,7 @@ namespace iDisplaySender
             {
                 MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
                 bool injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0 ||
-                                info.dwExtraInfo.ToUInt64() == InputInjector.TouchMagic;
+                                InputInjector.IsTouchMagic(info.dwExtraInfo);
                 if (!injected && _current != null)
                     ThreadPool.QueueUserWorkItem(delegate(object s)
                     {

@@ -51,6 +51,11 @@ namespace iDisplaySender
             ApplyTheme();
             _initialized = true;
 
+            AppLog.OnMessage = delegate(string line)
+            {
+                Dispatcher.Invoke(delegate() { LogText.Text = line; });
+            };
+
             _server = new StreamServer(_settings);
             _server.OnLog += OnLog;
             _server.OnStateChanged += OnStateChanged;
@@ -599,7 +604,7 @@ namespace iDisplaySender
 
         private void OnLog(string msg)
         {
-            Dispatcher.Invoke(() => LogText.Text = msg);
+            AppLog.Write(msg);
         }
 
         private void WinMin_Click(object sender, RoutedEventArgs e) { WindowState = WindowState.Minimized; }
@@ -648,6 +653,7 @@ namespace iDisplaySender
             if (_discovery != null) _discovery.Dispose();
             if (_server != null) _server.Dispose();
             DisplayBlanker.ShutdownHooks();
+            AppLog.OnMessage = null;
             _settings.Save();
         }
     }
