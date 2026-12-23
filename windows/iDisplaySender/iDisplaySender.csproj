@@ -86,4 +86,11 @@
     <Resource Include="app.ico" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <!-- 随 Release 一起带上虚拟显示驱动，保证单独拷贝 bin\Release 也能自动创建扩展屏 -->
+  <Target Name="CopyVirtualDisplayDriver" AfterTargets="Build">
+    <ItemGroup>
+      <VddFiles Include="..\..\assets\virtual-display\driver\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(VddFiles)" DestinationFolder="$(OutDir)VirtualDisplay" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

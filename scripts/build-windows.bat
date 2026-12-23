@@ -21,7 +21,7 @@ echo       Using: %MSB%
 echo.
 
 echo [2/3] Building Release configuration...
-"%MSB%" "iDisplaySender.csproj" /p:Configuration=Release /t:Rebuild /v:minimal
+"%MSB%" "iDisplaySender.csproj" /p:Configuration=Release /t:Rebuild /v:minimal %*
 if errorlevel 1 (
   echo.
   echo [ERROR] Build FAILED. See compiler messages above.

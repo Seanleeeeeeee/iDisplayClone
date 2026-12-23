@@ -166,6 +166,8 @@ namespace iDisplaySender
                 " · 管理员=" + elevated);
             if (!elevated)
                 throw new UnauthorizedAccessException("安装虚拟显示驱动需要管理员权限（请在 UAC 弹窗点击「是」）");
+            if (!Environment.Is64BitProcess)
+                throw new InvalidOperationException("创建虚拟显示设备需要 64 位进程（32 位进程会返回 ERROR_IN_WOW64），请以 64 位方式启动 iDisplaySender.exe");
             try
             {
                 string inf = LocateDriverDir();
@@ -196,7 +198,8 @@ namespace iDisplaySender
                     if (devHr != 0)
                     {
                         // 驱动已注册但设备创建失败，尝试 devcon 或直接给出诊断
-                        throw new InvalidOperationException("创建虚拟显示设备失败 (Win32=" + devHr + ")");
+                        throw new InvalidOperationException("创建虚拟显示设备失败 (Win32=" + devHr +
+                            DescribeWin32Error(devHr) + ")");
                     }
                 }
                 else log("Root\\MttVDD 设备已存在");
@@ -221,6 +224,18 @@ namespace iDisplaySender
             }
             _lastStatus = result;
             try { File.WriteAllText(StatusFile, result, Encoding.UTF8); } catch { }
+        }
+
+        private static string DescribeWin32Error(int code)
+        {
+            switch (code)
+            {
+                case unchecked((int)0xE0000235): return " / ERROR_IN_WOW64（32 位进程不能创建虚拟显示设备）";
+                case 5: return " / ERROR_ACCESS_DENIED（未获得管理员权限）";
+                case 2: return " / ERROR_FILE_NOT_FOUND（驱动文件缺失）";
+                case 87: return " / ERROR_INVALID_PARAMETER（硬件 ID 或 INF 不匹配）";
+                default: return "";
+            }
         }
 
         private static string FindPnpUtil()
