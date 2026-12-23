@@ -30,8 +30,38 @@
 
     <resolutions>
         <resolution>
+            <width>1280</width>
+            <height>720</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>1280</width>
+            <height>960</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>1600</width>
+            <height>900</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>1600</width>
+            <height>1200</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
             <width>1920</width>
             <height>1080</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>1920</width>
+            <height>1440</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>2048</width>
+            <height>1536</height>
             <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>

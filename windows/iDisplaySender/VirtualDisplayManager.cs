@@ -1,0 +1,454 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace iDisplaySender
+{
+    /// <summary>
+    /// 自动把接收端变成 Windows 的「真正扩展显示器」：
+    /// 1) 已存在主屏之外的显示器（物理或虚拟）时直接使用；
+    /// 2) 否则以管理员权限一次性安装内置签名虚拟显示驱动（MttVDD / IddCx），
+    ///    创建 Root\MttVDD 设备，并把该虚拟显示器放到主屏右侧、启用为扩展桌面。
+    /// 用户选择「扩展」模式时自动完成，无需手动安装或点额外按钮。
+    /// </summary>
+    internal static class VirtualDisplayManager
+    {
+        public const string SetupArg = "--setup-virtual-display";
+        private static readonly Guid DevClassDisplay = new Guid("4D36E968-E325-11CE-BFC1-08002BE10318");
+        private static readonly object SetupLock = new object();
+        private static string _lastStatus = "";
+
+        private static string StatusFile
+        {
+            get
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "iDisplayClone");
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                return Path.Combine(dir, "virtual_display_setup.txt");
+            }
+        }
+
+        /// <summary>主屏右侧的第一块独立显示器（物理或虚拟），不存在则 null。</summary>
+        public static Screen FindExtendScreen()
+        {
+            Screen primary = Screen.PrimaryScreen;
+            if (primary == null) return null;
+            int edge = primary.Bounds.Right;
+            Screen best = null;
+            foreach (Screen s in Screen.AllScreens)
+            {
+                if (s.Primary || s.Bounds.Width < 64 || s.Bounds.Height < 64) continue;
+                if (s.Bounds.Left >= edge - 4 && s.Bounds.Right > edge + 4)
+                {
+                    if (best == null || s.Bounds.Left < best.Bounds.Left) best = s;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>任意一块主屏之外的显示器。</summary>
+        public static Screen FindAnySecondaryScreen()
+        {
+            foreach (Screen s in Screen.AllScreens)
+                if (!s.Primary && s.Bounds.Width >= 64 && s.Bounds.Height >= 64) return s;
+            return null;
+        }
+
+        /// <summary>扩展模式首选目标：主屏右侧独立显示器，否则其他位置的副屏。</summary>
+        public static Screen FindTargetScreen()
+        {
+            return FindExtendScreen() ?? FindAnySecondaryScreen();
+        }
+
+        public static string LastStatus { get { return _lastStatus; } }
+
+        /// <summary>
+        /// 确保扩展桌面就绪（可在后台线程调用）。返回当前可用的扩展显示器，失败时返回 null。
+        /// </summary>
+        public static Screen EnsureExtendDisplay(Action<string> log, int clientW, int clientH)
+        {
+            Screen existing = FindTargetScreen();
+            if (existing != null)
+            {
+                _lastStatus = "已存在扩展显示器 " + existing.Bounds.Width + "x" + existing.Bounds.Height;
+                return existing;
+            }
+
+            lock (SetupLock)
+            {
+                existing = FindTargetScreen();
+                if (existing != null) return existing;
+
+                if (IsElevated())
+                {
+                    RunSetup(log ?? AppLog.Write, clientW, clientH);
+                }
+                else
+                {
+                    string status = StatusFile;
+                    try { if (File.Exists(status)) File.Delete(status); } catch { }
+                    string exe = Application.ExecutablePath;
+                    try
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(exe, SetupArg + " " + clientW + " " + clientH);
+                        psi.Verb = "runas"; // 仅首次安装虚拟显示驱动时弹出一次 UAC
+                        psi.UseShellExecute = true;
+                        Process p = Process.Start(psi);
+                        if (log != null) log("正在自动创建 Windows 虚拟扩展屏（请在 UAC 弹窗中点击「是」）...");
+                        if (p != null && !p.WaitForExit(60000))
+                        {
+                            if (log != null) log("虚拟扩展屏安装等待超时，请检查 UAC 弹窗");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _lastStatus = "无法启动虚拟扩展屏安装: " + ex.Message;
+                        if (log != null) log(_lastStatus);
+                        return null;
+                    }
+                    if (File.Exists(status))
+                    {
+                        try { _lastStatus = File.ReadAllText(status, Encoding.UTF8).Trim(); }
+                        catch { }
+                        if (log != null) log("虚拟扩展屏安装结果: " + _lastStatus);
+                    }
+                }
+                // 等待 Windows 完成显示拓扑切换
+                for (int i = 0; i < 20; i++)
+                {
+                    Screen found = FindTargetScreen();
+                    if (found != null) return found;
+                    Thread.Sleep(250);
+                }
+                return FindTargetScreen();
+            }
+        }
+
+        private static bool IsElevated()
+        {
+            try
+            {
+                using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                {
+                    var principal = new System.Security.Principal.WindowsPrincipal(id);
+                    return principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>以管理员身份运行的一次性静默安装流程。</summary>
+        public static void RunSetup(Action<string> log, int clientW, int clientH)
+        {
+            string result = "FAIL|未知错误";
+            try
+            {
+                string inf = LocateDriverDir();
+                if (string.IsNullOrEmpty(inf) || !File.Exists(Path.Combine(inf, "MttVDD.inf")))
+                    throw new FileNotFoundException("未找到虚拟显示驱动文件 MttVDD.inf");
+
+                string pf64 = Environment.GetEnvironmentVariable("ProgramW6432");
+                if (string.IsNullOrEmpty(pf64)) pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                string dst = Path.Combine(pf64, "iDisplayClone", "VirtualDisplay");
+                if (!Directory.Exists(dst)) Directory.CreateDirectory(dst);
+                foreach (string f in Directory.GetFiles(inf))
+                {
+                    try { File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true); } catch { }
+                }
+                string dstInf = Path.Combine(dst, "MttVDD.inf");
+                log("虚拟显示驱动目录: " + dst);
+
+                string pnputil = FindPnpUtil();
+                if (string.IsNullOrEmpty(pnputil)) throw new FileNotFoundException("未找到 64 位 pnputil.exe");
+                int addHr = RunProcess(pnputil, "/add-driver \"" + dstInf + "\" /install", 30000);
+                log("pnputil /add-driver 返回 " + addHr);
+                if (addHr == 5 || addHr == -2)
+                    throw new UnauthorizedAccessException("安装虚拟显示驱动需要管理员权限（请在 UAC 弹窗点击「是」）");
+
+                if (!HasRootDevice())
+                {
+                    int devHr = CreateRootDevice(dstInf);
+                    log("创建 Root\\MttVDD 设备返回 " + devHr);
+                    if (devHr != 0)
+                    {
+                        // 驱动已注册但设备创建失败，尝试 devcon 或直接给出诊断
+                        throw new InvalidOperationException("创建虚拟显示设备失败 (Win32=" + devHr + ")");
+                    }
+                }
+                else log("Root\\MttVDD 设备已存在");
+
+                // 等待 IddCx 枚举出新的显示器目标
+                for (int i = 0; i < 20; i++)
+                {
+                    if (FindTargetScreen() != null) break;
+                    Thread.Sleep(250);
+                }
+                int cfgHr = ConfigureExtendTopology(clientW, clientH);
+                log("配置扩展桌面拓扑返回 " + cfgHr);
+                Screen s = FindTargetScreen();
+                result = s != null
+                    ? "OK|虚拟扩展屏已就绪 " + s.Bounds.Width + "x" + s.Bounds.Height + " @" + s.Bounds.X + "," + s.Bounds.Y
+                    : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器，请在「显示设置」中选择「扩展这些显示器」";
+            }
+            catch (Exception ex)
+            {
+                result = "FAIL|" + ex.GetType().Name + ": " + ex.Message;
+                log("虚拟扩展屏安装失败: " + ex.Message);
+            }
+            _lastStatus = result;
+            try { File.WriteAllText(StatusFile, result, Encoding.UTF8); } catch { }
+        }
+
+        private static string FindPnpUtil()
+        {
+            string[] candidates = new string[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Sysnative", "pnputil.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "pnputil.exe")
+            };
+            foreach (string c in candidates) if (File.Exists(c)) return c;
+            return null;
+        }
+
+        private static string LocateDriverDir()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            for (int i = 0; i < 8 && dir != null; i++)
+            {
+                string[] candidates = new string[] {
+                    Path.Combine(dir, "VirtualDisplay"),
+                    Path.Combine(dir, "assets", "virtual-display", "driver"),
+                    Path.Combine(dir, "windows", "iDisplaySender", "bin", "Release", "VirtualDisplay")
+                };
+                foreach (string c in candidates)
+                    if (File.Exists(Path.Combine(c, "MttVDD.inf"))) return c;
+                dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
+            }
+            return null;
+        }
+
+        private static int RunProcess(string file, string args, int timeoutMs)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(file, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = false; // 避免顺序读取 stdout/stderr 造成管道死锁
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return -1;
+                    string output = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } return -2; }
+                    if (!string.IsNullOrEmpty(output)) AppLog.Write("pnputil: " + output.Replace("\r", " ").Replace("\n", " ").Trim());
+                    return p.ExitCode;
+                }
+            }
+            catch (Exception ex) { AppLog.Write("执行安装命令失败: " + ex.Message); return -3; }
+        }
+
+        #region SetupAPI (Root\MttVDD 设备创建)
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SP_DEVINFO_DATA
+        {
+            public uint cbSize;
+            public Guid ClassGuid;
+            public uint DevInst;
+            public IntPtr Reserved;
+        }
+
+        private const uint DIGCF_PRESENT = 0x00000002;
+        private const uint DICD_GENERATE_ID = 0x00000001;
+        private const uint SPDRP_HARDWAREID = 0x00000001;
+        private const uint DIF_INSTALLDEVICE = 0x00000012;
+        private const uint DIF_REGISTERDEVICE = 0x00000019;
+        private const uint INSTALLFLAG_FORCE = 0x00000001;
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, string enumerator,
+                                                          IntPtr hwndParent, uint flags);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiEnumDeviceInfo(IntPtr deviceInfoSet, uint memberIndex,
+                                                          ref SP_DEVINFO_DATA deviceInfoData);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiGetDeviceInstanceId(IntPtr deviceInfoSet, ref SP_DEVINFO_DATA deviceInfoData,
+                                                               StringBuilder deviceInstanceId, uint size, out uint required);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid classGuid, IntPtr hwndParent);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiCreateDeviceInfo(IntPtr deviceInfoSet, string deviceName, ref Guid classGuid,
+                                                            string deviceDescription, IntPtr hwndParent,
+                                                            uint creationFlags, ref SP_DEVINFO_DATA deviceInfoData);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiSetDeviceRegistryProperty(IntPtr deviceInfoSet, ref SP_DEVINFO_DATA deviceInfoData,
+                                                                     uint property, byte[] buffer, uint bufferSize);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiCallClassInstaller(uint installFunction, IntPtr deviceInfoSet,
+                                                              ref SP_DEVINFO_DATA deviceInfoData);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+        [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool UpdateDriverForPlugAndPlayDevices(IntPtr hwndParent, string hardwareId,
+                                                                      string fullInfPath, uint installFlags,
+                                                                      out bool rebootRequired);
+
+        private static bool HasRootDevice()
+        {
+            Guid cls = DevClassDisplay;
+            IntPtr set = SetupDiGetClassDevs(ref cls, null, IntPtr.Zero, DIGCF_PRESENT);
+            if (set == IntPtr.Zero || set == new IntPtr(-1)) return false;
+            try
+            {
+                for (uint i = 0; ; i++)
+                {
+                    SP_DEVINFO_DATA d = new SP_DEVINFO_DATA();
+                    d.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+                    if (!SetupDiEnumDeviceInfo(set, i, ref d)) break;
+                    StringBuilder sb = new StringBuilder(256);
+                    uint req;
+                    if (SetupDiGetDeviceInstanceId(set, ref d, sb, (uint)sb.Capacity, out req) &&
+                        sb.ToString().StartsWith("ROOT\\MTTVDD", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            finally { SetupDiDestroyDeviceInfoList(set); }
+            return false;
+        }
+
+        private static int CreateRootDevice(string infPath)
+        {
+            Guid cls = DevClassDisplay;
+            IntPtr set = SetupDiCreateDeviceInfoList(ref cls, IntPtr.Zero);
+            if (set == IntPtr.Zero || set == new IntPtr(-1)) return Marshal.GetLastWin32Error();
+            try
+            {
+                SP_DEVINFO_DATA d = new SP_DEVINFO_DATA();
+                d.cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA));
+                if (!SetupDiCreateDeviceInfo(set, "MttVDD", ref cls, "iDisplayClone Virtual Display",
+                                              IntPtr.Zero, DICD_GENERATE_ID, ref d))
+                    return Marshal.GetLastWin32Error();
+                byte[] hwid = Encoding.Unicode.GetBytes("Root\\MttVDD\0\0");
+                if (!SetupDiSetDeviceRegistryProperty(set, ref d, SPDRP_HARDWAREID, hwid, (uint)hwid.Length))
+                    return Marshal.GetLastWin32Error();
+                if (!SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, ref d))
+                    return Marshal.GetLastWin32Error();
+                bool reboot;
+                if (!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, "Root\\MttVDD", infPath,
+                                                        INSTALLFLAG_FORCE, out reboot))
+                    return Marshal.GetLastWin32Error();
+                return 0;
+            }
+            finally { SetupDiDestroyDeviceInfoList(set); }
+        }
+
+        #endregion
+
+        #region ChangeDisplaySettingsEx (把虚拟显示器放到主屏右侧并设为扩展)
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DISPLAY_DEVICE
+        {
+            public uint cb;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+            public uint StateFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+            public uint dmFields;
+            public int dmPositionX, dmPositionY;
+            public uint dmDisplayOrientation, dmDisplayFixedOutput;
+            public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public ushort dmLogPixels;
+            public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+            public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2;
+            public uint dmPanningWidth, dmPanningHeight;
+        }
+
+        private const uint DM_POSITION = 0x00000020;
+        private const uint DM_PELSWIDTH = 0x00080000;
+        private const uint DM_PELSHEIGHT = 0x00100000;
+        private const uint CDS_UPDATEREGISTRY = 0x00000001;
+        private const uint CDS_GLOBAL = 0x00000008;
+        private const uint DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x00000001;
+        private const int ENUM_CURRENT_SETTINGS = -1;
+        private const int DISP_CHANGE_SUCCESSFUL = 0;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum,
+                                                       ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DEVMODE lpDevMode,
+                                                           IntPtr hwnd, uint dwflags, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int ChangeDisplaySettingsEx(string lpszDeviceName, IntPtr lpDevMode,
+                                                           IntPtr hwnd, uint dwflags, IntPtr lParam);
+
+        private static int ConfigureExtendTopology(int clientW, int clientH)
+        {
+            Screen primary = Screen.PrimaryScreen;
+            if (primary == null) return -1;
+            string primaryName = null;
+            string secondaryName = null;
+            DEVMODE bestMode = new DEVMODE();
+            bool foundMode = false;
+            double aspect = clientW > 64 && clientH > 64 ? (double)clientW / clientH : 4.0 / 3.0;
+            int targetH = clientH >= 2000 ? 1440 : (clientH >= 1200 ? 1200 : 1080);
+            double bestScore = double.MaxValue;
+
+            for (uint i = 0; ; i++)
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = (uint)Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                if (string.IsNullOrEmpty(dd.DeviceName)) continue;
+                DEVMODE dm = new DEVMODE();
+                dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettings(dd.DeviceName, ENUM_CURRENT_SETTINGS, ref dm)) continue;
+                if (dm.dmPositionX == primary.Bounds.X && dm.dmPositionY == primary.Bounds.Y)
+                    primaryName = dd.DeviceName;
+                else if (secondaryName == null)
+                    secondaryName = dd.DeviceName;
+            }
+            if (string.IsNullOrEmpty(secondaryName)) return -2;
+
+            // 在驱动支持的分辨率中挑一个与接收端屏幕比例最接近、清晰度最高的模式
+            for (int m = 0; ; m++)
+            {
+                DEVMODE dm = new DEVMODE();
+                dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettings(secondaryName, m, ref dm)) break;
+                if (dm.dmPelsWidth < 1024 || dm.dmPelsHeight < 720) continue;
+                double a = (double)dm.dmPelsWidth / dm.dmPelsHeight;
+                double score = Math.Abs(a - aspect) * 12.0 + Math.Abs((double)dm.dmPelsHeight - targetH) / 240.0
+                               - dm.dmPelsWidth * 0.0003;
+                if (score < bestScore) { bestScore = score; bestMode = dm; foundMode = true; }
+            }
+            if (!foundMode) return -3;
+
+            bestMode.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            bestMode.dmPositionX = primary.Bounds.Right;
+            bestMode.dmPositionY = primary.Bounds.Top;
+            int r1 = ChangeDisplaySettingsEx(secondaryName, ref bestMode, IntPtr.Zero,
+                                             CDS_UPDATEREGISTRY | CDS_GLOBAL, IntPtr.Zero);
+            int r2 = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+            return r1 == DISP_CHANGE_SUCCESSFUL ? r2 : r1;
+        }
+
+        #endregion
+    }
+}

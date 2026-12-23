@@ -79,6 +79,8 @@ namespace iDisplaySender
             // Baseline Profile ID = 66，兼容 iOS 8 VideoToolbox 硬解
             Guid mp2Profile = MF.MF_MT_MPEG2_PROFILE;
             _outType.SetUINT32(ref mp2Profile, 66);
+            Guid sarKey = MF.MF_MT_PIXEL_ASPECT_RATIO;
+            _outType.SetUINT64(ref sarKey, (1UL << 32) | 1UL); // 1:1 方形像素，避免比例拉伸
             Check(_mft.SetOutputType(0, _outType, 0), "协商输出类型");
 
             // 输入类型：优先 NV12，回退 IYUV/I420

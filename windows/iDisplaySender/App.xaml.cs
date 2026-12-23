@@ -49,6 +49,23 @@ namespace iDisplaySender
             try { SetProcessDPIAware(); } catch { }
             DispatcherUnhandledException += App_DispatcherUnhandledException;
             AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+
+            // 一次性管理员安装虚拟扩展屏：不打开主窗口，静默完成后退出
+            if (e.Args != null && e.Args.Length > 0 && e.Args[0] == VirtualDisplayManager.SetupArg)
+            {
+                int cw = 2048, ch = 1536;
+                if (e.Args.Length >= 3)
+                {
+                    int w, h;
+                    if (int.TryParse(e.Args[1], out w) && w >= 64 && w <= 16384) cw = w;
+                    if (int.TryParse(e.Args[2], out h) && h >= 64 && h <= 16384) ch = h;
+                }
+                VirtualDisplayManager.RunSetup(AppLog.Write, cw, ch);
+                Shutdown();
+                return;
+            }
+
+            StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
             base.OnStartup(e);
         }
 

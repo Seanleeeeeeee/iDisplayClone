@@ -72,10 +72,8 @@ if defined DEVCON (
 )
 
 echo.
-echo Final step (once):
-echo   Settings -^> System -^> Display -^> Extend these displays
-echo   Drag the new virtual display to the RIGHT of your main screen.
-echo   Then in iDisplaySender choose "Extend" to project the right-side area.
+echo The sender app detects and configures the virtual display automatically.
+echo Simply choose "Extend" in iDisplaySender; no extra step is needed.
 echo.
 echo Done.
 pause

@@ -137,6 +137,9 @@ namespace iDisplaySender
         [DataMember(Name = "session", EmitDefaultValue = false)] public string Session;
         [DataMember(Name = "device", EmitDefaultValue = false)] public string Device;
         [DataMember(Name = "os", EmitDefaultValue = false)] public string Os;
+        [DataMember(Name = "model", EmitDefaultValue = false)] public string Model;    // hw.model，如 iPad7,5 / iPhone12,1
+        [DataMember(Name = "cores", EmitDefaultValue = false)] public int? Cores;      // CPU 核心数
+        [DataMember(Name = "mem", EmitDefaultValue = false)] public long? Mem;         // 内存字节数
         [DataMember(Name = "screenW", EmitDefaultValue = false)] public int? ScreenW;
         [DataMember(Name = "screenH", EmitDefaultValue = false)] public int? ScreenH;
         [DataMember(Name = "codecs", EmitDefaultValue = false)] public string[] Codecs;

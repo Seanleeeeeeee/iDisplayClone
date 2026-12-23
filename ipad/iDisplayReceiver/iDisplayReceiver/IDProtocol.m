@@ -3,6 +3,28 @@
 //
 
 #import "IDProtocol.h"
+#import <UIKit/UIKit.h>
+#import <sys/sysctl.h>
+
+static NSString *IDSysctlString(const char *name) {
+    size_t size = 0;
+    if (sysctlbyname(name, NULL, &size, NULL, 0) != 0 || size == 0) return nil;
+    char *buf = (char *)malloc(size + 1);
+    if (!buf) return nil;
+    memset(buf, 0, size + 1);
+    NSString *result = nil;
+    if (sysctlbyname(name, buf, &size, NULL, 0) == 0)
+        result = [NSString stringWithUTF8String:buf];
+    free(buf);
+    return result;
+}
+
+static int64_t IDSysctlInt(const char *name) {
+    int64_t value = 0;
+    size_t size = sizeof(value);
+    if (sysctlbyname(name, &value, &size, NULL, 0) != 0) return 0;
+    return value;
+}
 
 uint32_t IDReadLE32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -42,16 +64,23 @@ static void IDAppendLE64(NSMutableData *d, int64_t v) {
 @implementation IDProtocol
 
 + (NSData *)helloWithDeviceName:(NSString *)name os:(NSString *)os screenW:(NSInteger)w screenH:(NSInteger)h {
-    NSDictionary *d = @{
+    NSString *model = IDSysctlString("hw.model");
+    if (model.length == 0) model = [UIDevice currentDevice].model;
+    int cores = (int)IDSysctlInt("hw.ncpu");
+    int64_t mem = IDSysctlInt("hw.memsize");
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:@{
         @"cmd": @"hello",
         @"device": name ?: @"iPad",
         @"os": os ?: @"",
+        @"model": model ?: @"",
+        @"cores": @(cores),
+        @"mem": @(mem),
         @"screenW": @(w),
         @"screenH": @(h),
         @"codecs": @[ @"h264", @"mjpeg" ],
         @"audio": @YES,   // 声明支持声音投屏（16kHz/单声道/16bit PCM）
         @"token": @""
-    };
+    }];
     return [self frameWithControl:d frameId:0];
 }
 

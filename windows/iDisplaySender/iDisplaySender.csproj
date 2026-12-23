@@ -62,6 +62,7 @@
     </Compile>
     <Compile Include="Protocol.cs" />
     <Compile Include="Models\AppSettings.cs" />
+    <Compile Include="Models\DeviceProfile.cs" />
     <Compile Include="Models\PeerDevice.cs" />
     <Compile Include="Capture\ScreenCapturer.cs" />
     <Compile Include="Capture\DisplayBlanker.cs" />
@@ -72,6 +73,7 @@
     <Compile Include="Encoding\MediaFoundation.cs" />
     <Compile Include="Network\DeviceDiscovery.cs" />
     <Compile Include="Network\StreamServer.cs" />
+    <Compile Include="VirtualDisplayManager.cs" />
     <Compile Include="Input\InputInjector.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>

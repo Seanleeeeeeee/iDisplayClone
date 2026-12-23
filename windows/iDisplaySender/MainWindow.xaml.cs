@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -72,6 +73,7 @@ namespace iDisplaySender
             _deviceSweepTimer.Tick += DeviceSweep;
             _deviceSweepTimer.Start();
             OnLog("服务已启动，等待 iPhone/iPad 接收端...");
+            if (_settings.CaptureSource == CaptureMode.Extend) EnsureExtendDisplayAsync();
         }
 
         // ---------- 外观主题 ----------
@@ -348,43 +350,38 @@ namespace iDisplaySender
             if (CaptureSourceCombo.SelectedIndex < 0) return;
             _settings.CaptureSource = (CaptureMode)CaptureSourceCombo.SelectedIndex;
             _settings.Save();
+            bool extend = _settings.CaptureSource == CaptureMode.Extend;
             RefreshCaptureTargets();
             UpdateCaptureInfo();
+            if (extend) EnsureExtendDisplayAsync();
         }
 
         private void RefreshTargets_Click(object sender, RoutedEventArgs e)
         {
             RefreshCaptureTargets();
-            OnLog("已刷新投屏目标列表");
+            if (_settings != null && _settings.CaptureSource == CaptureMode.Extend)
+                EnsureExtendDisplayAsync();
+            else
+                OnLog("已刷新投屏目标列表");
         }
 
-        private void VirtualDisplay_Click(object sender, RoutedEventArgs e)
+        /// <summary>选择扩展模式时自动创建/启用 Windows 虚拟扩展显示器，无需手动安装或额外按钮。</summary>
+        private void EnsureExtendDisplayAsync()
         {
-            string dir = AppDomain.CurrentDomain.BaseDirectory;
-            string script = null;
-            for (int i = 0; i < 7 && dir != null; i++)
+            ThreadPool.QueueUserWorkItem(delegate(object state)
             {
-                string candidate = Path.Combine(dir, "scripts", "install-virtual-display.bat");
-                if (File.Exists(candidate)) { script = candidate; break; }
-                dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
-            }
-            if (script == null)
-            {
-                OnLog("未找到 scripts\\install-virtual-display.bat；请在项目目录手动运行该脚本");
-                return;
-            }
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(script);
-                psi.Verb = "runas"; // 请求管理员权限安装免费签名虚拟显示驱动
-                psi.UseShellExecute = true;
-                Process.Start(psi);
-                OnLog("已启动虚拟扩展屏安装向导；完成后在 Windows 显示设置把新屏拖到主屏右侧，再点「刷新列表」");
-            }
-            catch (Exception ex)
-            {
-                OnLog("启动安装向导失败: " + ex.Message);
-            }
+                System.Windows.Forms.Screen screen = VirtualDisplayManager.EnsureExtendDisplay(OnLog, 2048, 1536);
+                Dispatcher.BeginInvoke(new Action(delegate()
+                {
+                    RefreshCaptureTargets();
+                    UpdateCaptureInfo();
+                    if (screen != null)
+                        OnLog("扩展屏已就绪：" + screen.Bounds.Width + "x" + screen.Bounds.Height +
+                              "，可将窗口拖到接收端显示，触摸直接操作扩展桌面");
+                    else
+                        OnLog("虚拟扩展屏未就绪：" + VirtualDisplayManager.LastStatus + "（UAC 授权后重新选择「扩展」即可）");
+                }));
+            });
         }
 
         private void RefreshCaptureTargets()
@@ -392,7 +389,6 @@ namespace iDisplaySender
             CaptureMode mode = _settings.CaptureSource;
             bool needTarget = mode == CaptureMode.Window;
             bool isExtend = mode == CaptureMode.Extend;
-            VirtualDisplayBtn.Visibility = isExtend ? Visibility.Visible : Visibility.Collapsed;
             CaptureTargetCombo.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             RefreshTargetsBtn.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
             if (isExtend)
@@ -401,10 +397,10 @@ namespace iDisplaySender
                 System.Drawing.Rectangle region = ScreenCapturer.ExtendRegion(out kind);
                 CaptureTargetLabel.Visibility = Visibility.Visible;
                 CaptureTargetLabel.Text = kind == ScreenCapturer.ExtendSourceKind.RightMonitor
-                    ? "已检测到主屏右侧扩展屏：" + region.Width + "x" + region.Height + "（独立桌面延伸）"
+                    ? "Windows 扩展屏已就绪：" + region.Width + "x" + region.Height + "（可把窗口拖到接收端）"
                     : (kind == ScreenCapturer.ExtendSourceKind.OtherMonitor
-                        ? "检测到副屏位于其他位置：" + region.Width + "x" + region.Height + "，可在显示设置移到主屏右侧"
-                        : "单屏兼容模式：投屏主屏右侧区域 " + region.Width + "x" + region.Height + "（不黑屏）");
+                        ? "检测到副屏：" + region.Width + "x" + region.Height + "（独立桌面延伸）"
+                        : "正在准备虚拟扩展屏（首次需管理员授权），完成后即可把窗口拖到接收端");
                 return;
             }
             CaptureTargetLabel.Visibility = needTarget ? Visibility.Visible : Visibility.Collapsed;
@@ -455,7 +451,7 @@ namespace iDisplaySender
                     desc = "整个屏幕投屏（主屏与所有扩展区域），尺寸随分辨率与缩放比率自适应"; break;
                 case CaptureMode.Extend:
                     name = "扩展";
-                    desc = "主屏右侧区域投屏（Win10 扩展模式）；单屏时先投主屏右侧真实区域，点「启用虚拟扩展屏」可获得独立桌面延伸"; break;
+                    desc = "把 iPad/iPhone 作为 Windows 扩展屏：自动创建独立桌面，可将主屏放不下的窗口拖到接收端显示，触摸直接操作"; break;
                 case CaptureMode.Window:
                     name = string.IsNullOrEmpty(_settings.TargetTitle) ? "窗口" : ("窗口: " + _settings.TargetTitle);
                     desc = "所有已打开的窗口（包括最小化的程序窗口），尺寸随窗口大小自适应"; break;

@@ -149,6 +149,7 @@ namespace iDisplaySender
             private int _clientScreenW, _clientScreenH;
             private bool _allowInput;
             private int _warmupFrames;             // 编码器重建后的预热帧数，避免启动瞬态误降档
+            private DeviceProfile _profile = DeviceProfile.FromHello(null); // 接收端硬件能力档位
             private volatile int _activeFps;       // 自适应后的实际帧率
             private volatile int _activeBitrate;   // 自适应后的实际码率
             private string _captureKey = "";       // 投屏源设置指纹，用于实时切换
@@ -254,12 +255,27 @@ namespace iDisplaySender
                 {
                     _clientScreenW = Clamp(msg.ScreenW ?? 1920, 320, 7680);
                     _clientScreenH = Clamp(msg.ScreenH ?? 1080, 320, 4320);
-                    _fps = _settings.Fps > 0 ? _settings.Fps : 30;
+                    _profile = DeviceProfile.FromHello(msg);
+                    Log("接收端硬件: " + (string.IsNullOrEmpty(msg.Model) ? (msg.Device ?? "未知设备") : msg.Model) +
+                        " · " + _profile.ToString() + " · 屏幕 " + _clientScreenW + "x" + _clientScreenH);
+                    if (_settings.CaptureSource == CaptureMode.Extend)
+                    {
+                        System.Windows.Forms.Screen ext = VirtualDisplayManager.EnsureExtendDisplay(
+                            Log, _clientScreenW, _clientScreenH);
+                        if (ext != null)
+                            Log("扩展屏已就绪：" + ext.Bounds.Width + "x" + ext.Bounds.Height +
+                                "，接收端作为 Windows 独立扩展显示器");
+                        else
+                            Log("扩展屏未就绪：" + VirtualDisplayManager.LastStatus);
+                    }
+                    _fps = _settings.Fps > 0
+                        ? Math.Min(_settings.Fps, _profile.MaxFps)
+                        : Math.Min(30, _profile.MaxFps);
                     _bitrateKbps = _settings.BitrateKbps;
                     _activeFps = _fps;
                     _activeBitrate = _bitrateKbps;
                     _adaptiveScale = 1.0;
-                    _activeQuality = _settings.MjpegQuality;
+                    _activeQuality = Math.Max(_settings.MjpegQuality, _profile.MinMjpegQuality);
                     string codec = ChooseCodec(msg.Codecs);
                     lock (_codecLock) { InitEncoder(codec); }
 
@@ -329,7 +345,7 @@ namespace iDisplaySender
                         lock (_codecLock)
                         {
                             _adaptiveScale = 1.0;
-                            _activeQuality = _settings.MjpegQuality;
+                            _activeQuality = Math.Max(_settings.MjpegQuality, _profile.MinMjpegQuality);
                             if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
                             InitEncoder(_settings.Codec == CodecPreference.H264 ? "h264" : "mjpeg");
                             Action<string, int, int> si = OnSessionInfo;
@@ -365,29 +381,36 @@ namespace iDisplaySender
                 _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
                                                _settings.TargetTitle, _settings.ShowCursor);
                 _captureKey = CaptureKey();
-                // 投屏尺寸按采集源实际分辨率 + DPI 缩放比率 + 画质档位 + 网络自适应倍率
+                // 投屏尺寸按采集源实际分辨率 + DPI + 画质档位 + 接收端硬件能力 + 自适应倍率
                 Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
                                                                 _clientScreenW, _clientScreenH);
-                _adaptiveScale = Math.Max(0.5, Math.Min(1.0, _adaptiveScale));
+                double cap = Math.Min(1.0, Math.Min((double)_profile.MaxWidth / Math.Max(1, outSize.Width),
+                                                    (double)_profile.MaxHeight / Math.Max(1, outSize.Height)));
+                outSize = new Size(Math.Max(2, (int)Math.Round(outSize.Width * cap / 2.0) * 2),
+                                   Math.Max(2, (int)Math.Round(outSize.Height * cap / 2.0) * 2));
+                _adaptiveScale = Math.Max(_profile.MinResolutionScale, Math.Min(1.0, _adaptiveScale));
                 _width = Math.Max(2, (int)Math.Round(outSize.Width * _adaptiveScale / 2.0) * 2);
                 _height = Math.Max(2, (int)Math.Round(outSize.Height * _adaptiveScale / 2.0) * 2);
+                _activeBitrate = Math.Min(_profile.MaxBitrateKbps,
+                    Math.Max(_profile.RecommendBitrateKbps(_width, _height, _activeFps),
+                             Math.Min(_settings.BitrateKbps, _profile.MaxBitrateKbps) / 2));
                 // 触摸控制权限完全由「更多设置 - 允许触摸控制电脑」决定（含熄屏「仅第二屏幕投屏」模式）
                 _allowInput = _settings.AllowInput;
                 _warmupFrames = 30;
                 Log("投屏源: " + CaptureSourceName(_settings.CaptureSource) +
                     " · 源尺寸 " + _capturer.NativeSize.Width + "x" + _capturer.NativeSize.Height +
                     " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%") +
-                    " · 输出 " + _width + "x" + _height);
+                    " · 输出 " + _width + "x" + _height + " · " + _activeBitrate + " kbps");
                 if (_settings.CaptureSource == CaptureMode.Extend)
                 {
                     ScreenCapturer.ExtendSourceKind kind;
                     ScreenCapturer.ExtendRegion(out kind);
                     if (kind == ScreenCapturer.ExtendSourceKind.RightMonitor)
-                        Log("扩展模式：已投屏主屏右侧独立扩展屏（桌面延伸）");
+                        Log("扩展模式：已投屏主屏右侧独立扩展屏（桌面延伸，可拖窗口过去）");
                     else if (kind == ScreenCapturer.ExtendSourceKind.OtherMonitor)
-                        Log("扩展模式：当前副屏不在主屏右侧，可在 Windows 显示设置中调整位置");
+                        Log("扩展模式：已投屏副屏（独立桌面延伸）");
                     else
-                        Log("扩展模式：单屏兼容方式投屏主屏右侧区域；点「启用虚拟扩展屏」可获得真正桌面延伸");
+                        Log("扩展模式：虚拟扩展屏尚未就绪（需管理员授权），临时投屏主屏右侧区域");
                 }
                 if (!_capturer.HasValidSource && _settings.CaptureSource == CaptureMode.Window)
                     Log("未检测到已打开的窗口，请打开程序后刷新列表");
@@ -570,45 +593,53 @@ namespace iDisplaySender
                     long elapsed = DateTime.UtcNow.Ticks - t0;
                     long sleep = interval - elapsed;
 
-                    // 默认自适应：按网络/编码耗时平滑调节帧率、分辨率与码率，避免频繁重建造成卡顿
+                    // 清晰度优先的自适应：先降帧率保清晰度，分辨率下限受接收端硬件档位约束，
+                    // 码率始终按 分辨率×帧率×bpp 维持文字与线条锐度，避免画面发糊。
                     if (_settings.AdaptiveQuality && _warmupFrames <= 0)
                     {
                         if (elapsed > interval * 12 / 10) { slowSamples++; fastSamples = 0; }
                         else if (elapsed < interval * 6 / 10) { fastSamples++; slowSamples = 0; }
                         else { slowSamples = 0; fastSamples = 0; }
 
-                        if (slowSamples >= 20)
+                        if (slowSamples >= 25)
                         {
-                            int next = _activeFps;
-                            foreach (int step in fpsSteps) if (step < _activeFps) next = step;
-                            bool changed = next != _activeFps || _adaptiveScale > 0.5 || _activeQuality > 45;
-                            _activeFps = next;
-                            _activeBitrate = Math.Max(800, _activeBitrate * 4 / 5);
-                            _adaptiveScale = Math.Max(0.5, _adaptiveScale - 0.15);
-                            _activeQuality = Math.Max(45, _activeQuality - 10);
+                            int nextFps = _activeFps;
+                            foreach (int step in fpsSteps) if (step < _activeFps && step >= 15) nextFps = step;
+                            double nextScale = _adaptiveScale;
+                            if (nextFps == _activeFps)
+                                nextScale = Math.Max(_profile.MinResolutionScale, _adaptiveScale - 0.08);
+                            bool changed = nextFps != _activeFps || nextScale != _adaptiveScale;
+                            _activeFps = nextFps;
+                            _adaptiveScale = nextScale;
+                            _activeQuality = Math.Max(_profile.MinMjpegQuality, _activeQuality - 4);
+                            _activeBitrate = _profile.RecommendBitrateKbps(_width, _height, _activeFps);
                             slowSamples = 0; fastSamples = 0;
                             if (changed)
                             {
                                 try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
-                                Log("网络自适应：降至 " + _activeFps + " fps · " + _width + "x" + _height +
+                                Log("自适应降档(保清晰度)：" + _activeFps + " fps · " + _width + "x" + _height +
                                     " · 质量 " + _activeQuality + " · " + _activeBitrate + " kbps");
                             }
                         }
-                        else if (fastSamples >= 120)
+                        else if (fastSamples >= 100)
                         {
-                            int next = _fps;
-                            foreach (int step in fpsSteps) if (step > _activeFps && step <= _fps) { next = step; break; }
-                            bool changed = next != _activeFps || _adaptiveScale < 1.0 ||
-                                           _activeQuality < _settings.MjpegQuality;
-                            _activeFps = next;
-                            _activeBitrate = Math.Min(_settings.BitrateKbps, _activeBitrate * 11 / 10);
-                            _adaptiveScale = Math.Min(1.0, _adaptiveScale + 0.1);
-                            _activeQuality = Math.Min(_settings.MjpegQuality, _activeQuality + 5);
+                            int ceiling = _fps;
+                            int nextFps = _activeFps;
+                            foreach (int step in fpsSteps)
+                                if (step > _activeFps && step <= ceiling) { nextFps = step; break; }
+                            double nextScale = nextFps == _activeFps
+                                ? Math.Min(1.0, _adaptiveScale + 0.05) : _adaptiveScale;
+                            bool changed = nextFps != _activeFps || nextScale != _adaptiveScale;
+                            _activeFps = nextFps;
+                            _adaptiveScale = nextScale;
+                            _activeQuality = Math.Min(Math.Max(_settings.MjpegQuality, _profile.MinMjpegQuality),
+                                                      _activeQuality + 3);
+                            _activeBitrate = _profile.RecommendBitrateKbps(_width, _height, _activeFps);
                             fastSamples = 0; slowSamples = 0;
                             if (changed)
                             {
                                 try { RebuildEncoder(); } catch (Exception ex) { Log("自适应重建编码器失败: " + ex.Message); }
-                                Log("网络自适应：升至 " + _activeFps + " fps · " + _width + "x" + _height +
+                                Log("自适应升档：" + _activeFps + " fps · " + _width + "x" + _height +
                                     " · 质量 " + _activeQuality + " · " + _activeBitrate + " kbps");
                             }
                         }

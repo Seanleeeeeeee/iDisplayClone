@@ -166,31 +166,22 @@ namespace iDisplaySender
             return list;
         }
 
-        /// <summary>按 Win10 扩展投影语义解析扩展区域，永不返回黑屏空区域：
-        /// 1) 主屏右侧已接入物理/虚拟扩展屏 → 投屏该区域（真正的桌面延伸）；
-        /// 2) 有其他位置的副屏 → 投屏该副屏（并提示调整到主屏右侧）；
-        /// 3) 单屏 → 投屏主屏右侧真实区域（兼容模式，不黑屏），安装虚拟扩展屏后可获得独立桌面延伸。</summary>
+        /// <summary>扩展模式始终采集主屏之外的独立显示器（物理或自动创建的虚拟扩展屏），
+        /// 使接收端成为 Windows 真正的桌面延伸，可将窗口拖过去显示、触摸直接操作。
+        /// 仅在虚拟扩展屏尚未就绪（如用户拒绝管理员授权）时临时回退主屏右侧区域，不黑屏。</summary>
         public static Rectangle ExtendRegion(out ExtendSourceKind kind)
         {
-            List<Screen> right = RightSideScreens();
-            if (right.Count > 0)
-            {
-                Rectangle union = right[0].Bounds;
-                for (int i = 1; i < right.Count; i++) union = Rectangle.Union(union, right[i].Bounds);
-                kind = ExtendSourceKind.RightMonitor;
-                return union;
-            }
+            Screen target = VirtualDisplayManager.FindTargetScreen();
             Screen primary = Screen.PrimaryScreen;
-            foreach (Screen s in Screen.AllScreens)
+            if (target != null)
             {
-                if (s.Primary || primary == null) continue;
-                kind = ExtendSourceKind.OtherMonitor;
-                return s.Bounds;
+                bool right = primary != null && target.Bounds.Left >= primary.Bounds.Right - 4;
+                kind = right ? ExtendSourceKind.RightMonitor : ExtendSourceKind.OtherMonitor;
+                return target.Bounds;
             }
             kind = ExtendSourceKind.PrimaryRightArea;
             if (primary == null) return SystemInformation.VirtualScreen;
             Rectangle p = primary.Bounds;
-            // 取主屏右侧约一半宽度（偶数），保证是真实桌面内容且比例适合平板
             int w = Math.Max(64, Math.Min(p.Width / 2, (int)(p.Height * 1.6)));
             w -= w % 2;
             int h = p.Height - p.Height % 2;
