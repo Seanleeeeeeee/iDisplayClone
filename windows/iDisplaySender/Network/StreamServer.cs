@@ -148,6 +148,7 @@ namespace iDisplaySender
             private int _width, _height, _fps, _bitrateKbps;
             private int _clientScreenW, _clientScreenH;
             private bool _allowInput;
+            private int _warmupFrames;             // 编码器重建后的预热帧数，避免启动瞬态误降档
             private volatile int _activeFps;       // 自适应后的实际帧率
             private volatile int _activeBitrate;   // 自适应后的实际码率
             private string _captureKey = "";       // 投屏源设置指纹，用于实时切换
@@ -372,6 +373,7 @@ namespace iDisplaySender
                 _height = Math.Max(2, (int)Math.Round(outSize.Height * _adaptiveScale / 2.0) * 2);
                 // 触摸控制权限完全由「更多设置 - 允许触摸控制电脑」决定（含熄屏「仅第二屏幕投屏」模式）
                 _allowInput = _settings.AllowInput;
+                _warmupFrames = 30;
                 Log("投屏源: " + CaptureSourceName(_settings.CaptureSource) +
                     " · 源尺寸 " + _capturer.NativeSize.Width + "x" + _capturer.NativeSize.Height +
                     " · 缩放 " + ScreenCapturer.DpiScale.ToString("0%") +
@@ -491,6 +493,7 @@ namespace iDisplaySender
                         catch (Exception ex) { Log("切换投屏源失败: " + ex.Message); }
                     }
 
+                    if (_warmupFrames > 0) _warmupFrames--;
                     long interval = 10000000L / Math.Max(1, _activeFps);
                     long t0 = DateTime.UtcNow.Ticks;
                     try
@@ -568,13 +571,13 @@ namespace iDisplaySender
                     long sleep = interval - elapsed;
 
                     // 默认自适应：按网络/编码耗时平滑调节帧率、分辨率与码率，避免频繁重建造成卡顿
-                    if (_settings.AdaptiveQuality)
+                    if (_settings.AdaptiveQuality && _warmupFrames <= 0)
                     {
                         if (elapsed > interval * 12 / 10) { slowSamples++; fastSamples = 0; }
                         else if (elapsed < interval * 6 / 10) { fastSamples++; slowSamples = 0; }
                         else { slowSamples = 0; fastSamples = 0; }
 
-                        if (slowSamples >= 10)
+                        if (slowSamples >= 20)
                         {
                             int next = _activeFps;
                             foreach (int step in fpsSteps) if (step < _activeFps) next = step;

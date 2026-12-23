@@ -6,6 +6,8 @@ namespace iDisplaySender.Media
     /// <summary>
     /// Media Foundation COM 互操作最小集。接口方法顺序严格按 SDK 头文件 vtable 排列，
     /// 只实现 H.264 编码所需的方法，其余以占位签名保持槽位对齐。
+    /// 注意：.NET 的 [ComImport] 派生接口不会自动展平基接口 vtable，
+    /// 因此 IMFMediaType / IMFSample 必须完整重复声明 IMFAttributes 的全部 30 个方法。
     /// </summary>
     internal static class MF
     {
@@ -30,7 +32,7 @@ namespace iDisplaySender.Media
 
         // ---- HRESULT ----
         public const int S_OK = 0;
-        public const int MF_E_TRANSFORM_NEED_MORE_INPUT = unchecked((int)0xC00D72F4);
+        public const int MF_E_TRANSFORM_NEED_MORE_INPUT = unchecked((int)0xC00D6D72);
         public const int MF_E_TRANSFORM_STREAM_CHANGE = unchecked((int)0xC00D6D62);
         public const int MF_E_MULTIPLE_STARTUPS = unchecked((int)0xC00D36B6);
         public const uint MF_VERSION = 0x00020070;
@@ -87,12 +89,12 @@ namespace iDisplaySender.Media
     internal struct MFT_OUTPUT_DATA_BUFFER
     {
         public uint dwStreamID;
-        public IMFSample pSample;
+        public IntPtr pSample;
         public uint dwStatus;
         public IntPtr pEvents;
     }
 
-    [ComImport, Guid("33D1A9D8-B06F-4F8C-AE80-6499C5C45443"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [ComImport, Guid("2CD2D921-C447-44A7-A13C-4ADABFC247E3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface IMFAttributes
     {
         [PreserveSig] int GetItem(ref Guid guidKey, ref PROPVARIANT pValue);
@@ -128,21 +130,84 @@ namespace iDisplaySender.Media
     }
 
     [ComImport, Guid("44AE0FA8-EA31-4109-8D2E-4CAE4997C555"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMFMediaType : IMFAttributes { }
+    internal interface IMFMediaType
+    {
+        [PreserveSig] int GetItem(ref Guid guidKey, ref PROPVARIANT pValue);
+        [PreserveSig] int GetItemType(ref Guid guidKey, out int pType);
+        [PreserveSig] int CompareItem(ref Guid guidKey, ref PROPVARIANT value, out bool pbResult);
+        [PreserveSig] int Compare(IMFAttributes pTheirs, int matchType, out bool pbResult);
+        [PreserveSig] int GetUINT32(ref Guid guidKey, out uint punValue);
+        [PreserveSig] int GetUINT64(ref Guid guidKey, out ulong punValue);
+        [PreserveSig] int GetDouble(ref Guid guidKey, out double pfdValue);
+        [PreserveSig] int GetGUID(ref Guid guidKey, out Guid pguidValue);
+        [PreserveSig] int GetStringLength(ref Guid guidKey, out uint pcchLength);
+        [PreserveSig] int GetString(ref Guid guidKey, [Out] System.Text.StringBuilder pwszValue, uint cchBufSize, out uint pcchLength);
+        [PreserveSig] int GetAllocatedString(ref Guid guidKey, out IntPtr ppwszValue, out uint pcchLength);
+        [PreserveSig] int GetBlobSize(ref Guid guidKey, out uint pcbBlobSize);
+        [PreserveSig] int GetBlob(ref Guid guidKey, [Out] byte[] pBuf, uint cbBufSize, out uint pcbBlobSize);
+        [PreserveSig] int GetAllocatedBlob(ref Guid guidKey, out IntPtr ppBuf, out uint pcbSize);
+        [PreserveSig] int GetUnknown(ref Guid guidKey, ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int SetItem(ref Guid guidKey, ref PROPVARIANT value);
+        [PreserveSig] int DeleteItem(ref Guid guidKey);
+        [PreserveSig] int DeleteAllItems();
+        [PreserveSig] int SetUINT32(ref Guid guidKey, uint unValue);
+        [PreserveSig] int SetUINT64(ref Guid guidKey, ulong unValue);
+        [PreserveSig] int SetDouble(ref Guid guidKey, double fValue);
+        [PreserveSig] int SetGUID(ref Guid guidKey, ref Guid guidValue);
+        [PreserveSig] int SetString(ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
+        [PreserveSig] int SetBlob(ref Guid guidKey, IntPtr pBuf, uint cbBufSize);
+        [PreserveSig] int SetUnknown(ref Guid guidKey, IntPtr pUnknown);
+        [PreserveSig] int LockStore();
+        [PreserveSig] int UnlockStore();
+        [PreserveSig] int GetCount(out uint pcItems);
+        [PreserveSig] int GetItemByIndex(uint unIndex, out Guid pguidKey, ref PROPVARIANT pValue);
+        [PreserveSig] int CopyAllItems(IMFAttributes pDest);
+    }
 
-    [ComImport, Guid("045FA718-253E-4548-AE09-2FF867D961A2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [ComImport, Guid("045FA593-8799-42B8-BC8D-8968C6453507"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface IMFMediaBuffer
     {
         [PreserveSig] int Lock(out IntPtr ppbBuffer, out uint pcbMaxLength, out uint pcbCurrentLength);
         [PreserveSig] int Unlock();
-        [PreserveSig] int GetMaxLength(out uint pcbMaxLength);
         [PreserveSig] int GetCurrentLength(out uint pcbCurrentLength);
         [PreserveSig] int SetCurrentLength(uint cbCurrentLength);
+        [PreserveSig] int GetMaxLength(out uint pcbMaxLength);
     }
 
-    [ComImport, Guid("C40A28B4-9E20-4D7D-AF71-54F014588D1A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMFSample : IMFAttributes
+    [ComImport, Guid("C40A00F2-B93A-4D80-AE8C-5A1C634F58E4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMFSample
     {
+        [PreserveSig] int GetItem(ref Guid guidKey, ref PROPVARIANT pValue);
+        [PreserveSig] int GetItemType(ref Guid guidKey, out int pType);
+        [PreserveSig] int CompareItem(ref Guid guidKey, ref PROPVARIANT value, out bool pbResult);
+        [PreserveSig] int Compare(IMFAttributes pTheirs, int matchType, out bool pbResult);
+        [PreserveSig] int GetUINT32(ref Guid guidKey, out uint punValue);
+        [PreserveSig] int GetUINT64(ref Guid guidKey, out ulong punValue);
+        [PreserveSig] int GetDouble(ref Guid guidKey, out double pfdValue);
+        [PreserveSig] int GetGUID(ref Guid guidKey, out Guid pguidValue);
+        [PreserveSig] int GetStringLength(ref Guid guidKey, out uint pcchLength);
+        [PreserveSig] int GetString(ref Guid guidKey, [Out] System.Text.StringBuilder pwszValue, uint cchBufSize, out uint pcchLength);
+        [PreserveSig] int GetAllocatedString(ref Guid guidKey, out IntPtr ppwszValue, out uint pcchLength);
+        [PreserveSig] int GetBlobSize(ref Guid guidKey, out uint pcbBlobSize);
+        [PreserveSig] int GetBlob(ref Guid guidKey, [Out] byte[] pBuf, uint cbBufSize, out uint pcbBlobSize);
+        [PreserveSig] int GetAllocatedBlob(ref Guid guidKey, out IntPtr ppBuf, out uint pcbSize);
+        [PreserveSig] int GetUnknown(ref Guid guidKey, ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int SetItem(ref Guid guidKey, ref PROPVARIANT value);
+        [PreserveSig] int DeleteItem(ref Guid guidKey);
+        [PreserveSig] int DeleteAllItems();
+        [PreserveSig] int SetUINT32(ref Guid guidKey, uint unValue);
+        [PreserveSig] int SetUINT64(ref Guid guidKey, ulong unValue);
+        [PreserveSig] int SetDouble(ref Guid guidKey, double fValue);
+        [PreserveSig] int SetGUID(ref Guid guidKey, ref Guid guidValue);
+        [PreserveSig] int SetString(ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
+        [PreserveSig] int SetBlob(ref Guid guidKey, IntPtr pBuf, uint cbBufSize);
+        [PreserveSig] int SetUnknown(ref Guid guidKey, IntPtr pUnknown);
+        [PreserveSig] int LockStore();
+        [PreserveSig] int UnlockStore();
+        [PreserveSig] int GetCount(out uint pcItems);
+        [PreserveSig] int GetItemByIndex(uint unIndex, out Guid pguidKey, ref PROPVARIANT pValue);
+        [PreserveSig] int CopyAllItems(IMFAttributes pDest);
+
         [PreserveSig] int GetSampleFlags(out uint pdwSampleFlags);
         [PreserveSig] int SetSampleFlags(uint dwSampleFlags);
         [PreserveSig] int GetSampleTime(out long pllTimeStamp);
@@ -200,6 +265,7 @@ namespace iDisplaySender.Media
         [PreserveSig] int ProcessMessage(MFT_MESSAGE_TYPE eMessage, UIntPtr ulParam);
         [PreserveSig] int ProcessInput(uint dwInputStreamID, IMFSample pSample, uint dwFlags);
         [PreserveSig] int ProcessOutput(uint dwFlags, uint cOutputBufferCount,
-                                        [In, Out] MFT_OUTPUT_DATA_BUFFER[] pOutputSamples, out uint pdwStatus);
+                                        [In, Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)]
+                                        MFT_OUTPUT_DATA_BUFFER[] pOutputSamples, out uint pdwStatus);
     }
 }

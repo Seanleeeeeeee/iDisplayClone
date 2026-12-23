@@ -21,7 +21,6 @@ namespace iDisplaySender
         private int _width, _height, _fps, _bitrate;
         private long _frameIndex;
         private bool _coInited;
-        private bool _mfStarted;
         private static readonly object InitLock = new object();
         private static bool _globalMfStarted;
 
@@ -53,7 +52,7 @@ namespace iDisplaySender
                     hr = MF.MFStartup(MF.MF_VERSION, 0);
                     if (hr == 0 || hr == MF.MF_E_MULTIPLE_STARTUPS)
                     {
-                        _globalMfStarted = true; _mfStarted = true;
+                        _globalMfStarted = true;
                     }
                     else throw new InvalidOperationException("MFStartup 失败 0x" + hr.ToString("X8"));
                 }
@@ -141,7 +140,9 @@ namespace iDisplaySender
                 Check(MF.MFCreateSample(out inSample), "创建输入 sample");
                 inSample.AddBuffer(inBuf);
                 Marshal.ReleaseComObject(inBuf);
-                inSample.SetSampleTime(_frameIndex * 10000000L / _fps);
+                long duration = 10000000L / _fps;
+                inSample.SetSampleTime(_frameIndex * duration);
+                inSample.SetSampleDuration(duration);
 
                 int hr = _mft.ProcessInput(0, inSample, 0);
                 Marshal.ReleaseComObject(inSample);
@@ -149,9 +150,19 @@ namespace iDisplaySender
 
                 MFT_OUTPUT_DATA_BUFFER[] outputs = new MFT_OUTPUT_DATA_BUFFER[1];
                 outputs[0].dwStreamID = 0;
-                outputs[0].pSample = _outSample;
+                IntPtr outSamplePtr = Marshal.GetIUnknownForObject(_outSample);
+                outputs[0].pSample = outSamplePtr;
                 uint status;
-                hr = _mft.ProcessOutput(0, 1, outputs, out status);
+                try
+                {
+                    hr = _mft.ProcessOutput(0, 1, outputs, out status);
+                }
+                finally
+                {
+                    if (outputs[0].pSample != IntPtr.Zero && outputs[0].pSample != outSamplePtr)
+                        Marshal.Release(outputs[0].pSample);
+                    Marshal.Release(outSamplePtr);
+                }
                 if (hr == MF.MF_E_TRANSFORM_NEED_MORE_INPUT) return false;
                 if (hr < 0) return false;
 
@@ -175,8 +186,8 @@ namespace iDisplaySender
             }
         }
 
-        /// <summary>32bpp BGRA 位图转 NV12（BT.601）。用托管数组处理，避免 unsafe 编译开关。</summary>
-        private static byte[] RgbToNv12(Bitmap bmp)
+        /// <summary>32bpp BGR 位图转 NV12（BT.601）。指针直写，避免整帧拷贝与托管数组边界检查。</summary>
+        private static unsafe byte[] RgbToNv12(Bitmap bmp)
         {
             int w = bmp.Width - bmp.Width % 2;
             int h = bmp.Height - bmp.Height % 2;
@@ -185,30 +196,33 @@ namespace iDisplaySender
             BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
             try
             {
-                byte[] src = new byte[data.Stride * h];
-                Marshal.Copy(data.Scan0, src, 0, src.Length);
-                int yPlane = w * h;
-                int uvIndex = yPlane;
+                byte* src = (byte*)data.Scan0;
                 int stride = data.Stride;
-                for (int y = 0; y < h; y += 2)
+                fixed (byte* dst = nv12)
                 {
-                    for (int x = 0; x < w; x += 2)
+                    byte* uvPlane = dst + w * h;
+                    for (int y = 0; y < h; y += 2)
                     {
-                        int b0 = y * stride + x * 4;
-                        int b1 = (y + 1) * stride + x * 4;
-                        int r = (src[b0 + 2] + src[b0 + 6] + src[b1 + 2] + src[b1 + 6]) >> 2;
-                        int g = (src[b0 + 1] + src[b0 + 5] + src[b1 + 1] + src[b1 + 5]) >> 2;
-                        int b = (src[b0] + src[b0 + 4] + src[b1] + src[b1 + 4]) >> 2;
-                        int Y0 = (77 * src[b0 + 2] + 150 * src[b0 + 1] + 29 * src[b0] + 128) >> 8;
-                        int Y1 = (77 * src[b0 + 6] + 150 * src[b0 + 5] + 29 * src[b0 + 4] + 128) >> 8;
-                        int Y2 = (77 * src[b1 + 2] + 150 * src[b1 + 1] + 29 * src[b1] + 128) >> 8;
-                        int Y3 = (77 * src[b1 + 6] + 150 * src[b1 + 5] + 29 * src[b1 + 4] + 128) >> 8;
-                        nv12[y * w + x] = (byte)Y0;
-                        nv12[y * w + x + 1] = (byte)Y1;
-                        nv12[(y + 1) * w + x] = (byte)Y2;
-                        nv12[(y + 1) * w + x + 1] = (byte)Y3;
-                        nv12[uvIndex++] = (byte)Math.Max(0, Math.Min(255, ((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128));
-                        nv12[uvIndex++] = (byte)Math.Max(0, Math.Min(255, ((128 * r - 107 * g - 21 * b + 128) >> 8) + 128));
+                        byte* row0 = src + y * stride;
+                        byte* row1 = row0 + stride;
+                        byte* y0 = dst + y * w;
+                        byte* y1 = y0 + w;
+                        byte* uv = uvPlane + (y >> 1) * w;
+                        for (int x = 0; x < w; x += 2)
+                        {
+                            byte* p0 = row0 + x * 4;
+                            byte* p1 = row1 + x * 4;
+                            int r = (p0[2] + p0[6] + p1[2] + p1[6]) >> 2;
+                            int g = (p0[1] + p0[5] + p1[1] + p1[5]) >> 2;
+                            int b = (p0[0] + p0[4] + p1[0] + p1[4]) >> 2;
+                            y0[x] = (byte)((77 * p0[2] + 150 * p0[1] + 29 * p0[0] + 128) >> 8);
+                            y0[x + 1] = (byte)((77 * p0[6] + 150 * p0[5] + 29 * p0[4] + 128) >> 8);
+                            y1[x] = (byte)((77 * p1[2] + 150 * p1[1] + 29 * p1[0] + 128) >> 8);
+                            y1[x + 1] = (byte)((77 * p1[6] + 150 * p1[5] + 29 * p1[4] + 128) >> 8);
+                            uv[0] = (byte)Math.Max(0, Math.Min(255, ((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128));
+                            uv[1] = (byte)Math.Max(0, Math.Min(255, ((128 * r - 107 * g - 21 * b + 128) >> 8) + 128));
+                            uv += 2;
+                        }
                     }
                 }
             }
