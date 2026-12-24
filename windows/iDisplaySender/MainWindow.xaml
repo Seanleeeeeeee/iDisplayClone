@@ -130,6 +130,10 @@
                                Style="{StaticResource SectionTitle}"/>
 
                     <Grid Grid.Row="3">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
                         <ListBox x:Name="DeviceList" Background="Transparent" BorderThickness="0"
                                  Foreground="{DynamicResource TextBrush}"
                                  SelectionChanged="DeviceList_SelectionChanged">
@@ -165,9 +169,9 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                                    IsHitTestVisible="False"/>
 
-                        <!-- 有线连接面板：USB 自动识别，无需输入 IP -->
-                        <StackPanel x:Name="WiredPanel" Visibility="Collapsed">
-                            <Border Background="{DynamicResource CardBrush}" CornerRadius="6" Padding="8,6" Margin="0,0,0,10">
+                        <!-- 有线连接面板：USB 自动识别，无需输入 IP（不遮挡设备列表） -->
+                        <StackPanel x:Name="WiredPanel" Grid.Row="1" Visibility="Collapsed" Margin="0,8,0,0">
+                            <Border Background="{DynamicResource CardBrush}" CornerRadius="6" Padding="8,6" Margin="0,0,0,8">
                                 <StackPanel>
                                     <TextBlock x:Name="UsbStatusText" Text="等待 USB 数据线连接..."
                                                Foreground="{DynamicResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/>
@@ -225,9 +229,13 @@
                                     <TextBlock x:Name="ModeBadgeText" Text="仅电脑屏幕" FontSize="11"
                                                Foreground="{DynamicResource AccentBrush}"/>
                                 </Border>
-                                <Border x:Name="AdaptiveBadge" Background="{DynamicResource ButtonBrush}" CornerRadius="12" Padding="10,3">
+                                <Border x:Name="AdaptiveBadge" Background="{DynamicResource ButtonBrush}" CornerRadius="12" Padding="10,3" Margin="0,0,8,0">
                                     <TextBlock x:Name="AdaptiveBadgeText" Text="自适应" FontSize="11"
                                                Foreground="{DynamicResource OkBrush}"/>
+                                </Border>
+                                <Border x:Name="TransportBadge" Background="{DynamicResource ButtonBrush}" CornerRadius="12" Padding="10,3">
+                                    <TextBlock x:Name="TransportBadgeText" Text="无线连接" FontSize="11"
+                                               Foreground="{DynamicResource AccentBrush}"/>
                                 </Border>
                             </StackPanel>
 

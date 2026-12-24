@@ -27,11 +27,21 @@ namespace iDisplaySender
         private volatile bool _running;
         private ClientSession _session;
         private readonly object _sessionLock = new object();
+        private volatile bool _suppressAutoConnect; // 手动断开后暂停自动连接（直到切换模式或重新插拔 USB）
+        private DateTime _usbNextTryAt = DateTime.MinValue;
+        private string _usbLastError = "";
+        private bool _usbWasEmpty = true;
 
         public event Action<string> OnLog;
         public event Action<string> OnStateChanged; // "idle" / "listening" / "connected" / "error"
         public event Action<int, int> OnStats;      // fps, kbps
         public event Action<string, int, int> OnSessionInfo; // codec, width, height
+        /// <summary>USB 设备状态变化：serial, deviceId, present。</summary>
+        public event Action<string, int, bool> OnUsbDevice;
+        /// <summary>当前链路信息：transport(wireless/usb), label。</summary>
+        public event Action<string, string> OnTransport;
+
+        public bool AutoConnectSuppressed { get { return _suppressAutoConnect; } }
 
         public StreamServer(AppSettings settings)
         {
@@ -62,8 +72,16 @@ namespace iDisplaySender
 
         public bool IsConnected { get { return _session != null && _session.Connected; } }
 
-        public void Disconnect()
+        /// <summary>手动断开：暂停 USB 自动重连，防止插着线时无限循环重新开启投屏。</summary>
+        public void Disconnect() { Disconnect(true); }
+
+        public void Disconnect(bool manual)
         {
+            if (manual)
+            {
+                _suppressAutoConnect = true;
+                _usbNextTryAt = DateTime.UtcNow.AddSeconds(10);
+            }
             ClientSession s;
             lock (_sessionLock) { s = _session; _session = null; }
             if (s != null)
@@ -75,6 +93,26 @@ namespace iDisplaySender
             SetState("listening");
         }
 
+        /// <summary>切换无线/有线模式或重新插拔 USB 时解除自动连接抑制。</summary>
+        public void NotifyConnectionModeChanged()
+        {
+            _suppressAutoConnect = false;
+            _usbNextTryAt = DateTime.MinValue;
+            _usbLastError = "";
+        }
+
+        private void FireUsbDevice(string serial, int deviceId, bool present)
+        {
+            Action<string, int, bool> h = OnUsbDevice;
+            if (h != null) h(serial, deviceId, present);
+        }
+
+        private void FireTransport(string transport, string label)
+        {
+            Action<string, string> h = OnTransport;
+            if (h != null) h(transport, label);
+        }
+
         private void AcceptLoop()
         {
             while (_running)
@@ -82,8 +120,11 @@ namespace iDisplaySender
                 try
                 {
                     TcpClient client = _listener.AcceptTcpClient();
-                    Log("接受到连接 " + client.Client.RemoteEndPoint);
-                    RegisterSession(client.Client, null);
+                    string ep = "";
+                    try { ep = client.Client.RemoteEndPoint.ToString(); } catch { }
+                    Log("接受到无线连接 " + ep);
+                    _suppressAutoConnect = false;
+                    RegisterSession(client.Client, null, "wireless", ep);
                 }
                 catch (SocketException) { }
                 catch (ObjectDisposedException) { break; }
@@ -94,47 +135,82 @@ namespace iDisplaySender
         /// <summary>
         /// 有线模式后台看护：通过 Apple usbmux 直接探测 USB 上的 iPhone/iPad，
         /// 并连接接收端 App 监听的本地 8901 端口，实现插线+信任即投屏，无需 USB 网络共享或输入 IP。
+        /// 严格遵守「自动重连」开关与手动断开状态：断开后不再反复拉起接收端画面。
         /// </summary>
         private void UsbMuxWatchLoop()
         {
-            string lastError = "";
             DateTime lastLog = DateTime.MinValue;
+            string lastNotifiedSerial = "";
+            int lastNotifiedId = -1;
             while (_running)
             {
                 try
                 {
-                    if (_settings.ConnectMode == ConnectionMode.WiredDirect && !IsConnected)
+                    List<UsbMuxClient.UsbDevice> devs = UsbMuxClient.ListDevices();
+                    if (devs.Count == 0)
                     {
-                        List<UsbMuxClient.UsbDevice> devs = UsbMuxClient.ListDevices();
-                        if (devs.Count == 0)
+                        if (!_usbWasEmpty)
                         {
-                            if ((DateTime.UtcNow - lastLog).TotalSeconds > 10)
-                            {
-                                lastLog = DateTime.UtcNow;
-                                Log("USB 直连：等待设备用数据线连接并点「信任此电脑」" +
-                                    (UsbMuxClient.IsServiceAvailable() ? "" : "（Apple Mobile Device Service 未运行）"));
-                            }
+                            _usbWasEmpty = true;
+                            _usbLastError = "";
+                            lastNotifiedSerial = "";
+                            FireUsbDevice("", -1, false);
+                            // 重新插拔 USB 设备视为新的连接意图，允许再次自动投屏
+                            _suppressAutoConnect = false;
+                            _usbNextTryAt = DateTime.MinValue;
                         }
-                        else
+                        if (_settings.ConnectMode == ConnectionMode.WiredDirect &&
+                            (DateTime.UtcNow - lastLog).TotalSeconds > 10)
                         {
-                            UsbMuxClient.UsbDevice dev = devs[0];
+                            lastLog = DateTime.UtcNow;
+                            Log("USB 直连：等待设备用数据线连接并点「信任此电脑」" +
+                                (UsbMuxClient.IsServiceAvailable() ? "" : "（Apple Mobile Device Service 未运行）"));
+                        }
+                    }
+                    else if (_settings.ConnectMode == ConnectionMode.WiredDirect)
+                    {
+                        if (_usbWasEmpty)
+                        {
+                            _usbWasEmpty = false;
+                            _suppressAutoConnect = false; // 新插入设备解除手动断开抑制
+                            _usbNextTryAt = DateTime.MinValue;
+                        }
+                        UsbMuxClient.UsbDevice dev = devs[0];
+                        string serial = dev.SerialNumber ?? ("DeviceID=" + dev.DeviceId);
+                        if (serial != lastNotifiedSerial || dev.DeviceId != lastNotifiedId)
+                        {
+                            lastNotifiedSerial = serial;
+                            lastNotifiedId = dev.DeviceId;
+                            FireUsbDevice(serial, dev.DeviceId, true);
+                        }
+
+                        bool allowed = !IsConnected && !_suppressAutoConnect && _settings.AutoReconnect &&
+                                       DateTime.UtcNow >= _usbNextTryAt;
+                        if (allowed)
+                        {
                             byte[] extra;
                             string err;
                             Socket sock = UsbMuxClient.Connect(dev.DeviceId, UsbMuxClient.IosUsbPort, out extra, out err);
                             if (sock != null)
                             {
-                                Log("USB 直连已建立: " + (dev.SerialNumber ?? ("DeviceID=" + dev.DeviceId)));
-                                RegisterSession(sock, extra);
-                            }
-                            else if (err != lastError && (DateTime.UtcNow - lastLog).TotalSeconds > 4)
-                            {
-                                lastError = err;
+                                _usbLastError = "";
                                 lastLog = DateTime.UtcNow;
-                                Log("USB 直连等待接收端: " + err);
+                                Log("USB 直连已建立: " + serial);
+                                RegisterSession(sock, extra, "usb", "USB 直连 · " + serial);
+                            }
+                            else
+                            {
+                                // 失败后冷却 8 秒，避免每 1.2 秒重复 Connect 造成接收端反复弹出投屏页
+                                _usbNextTryAt = DateTime.UtcNow.AddSeconds(8);
+                                if (err != _usbLastError && (DateTime.UtcNow - lastLog).TotalSeconds > 4)
+                                {
+                                    _usbLastError = err;
+                                    lastLog = DateTime.UtcNow;
+                                    Log("USB 直连等待接收端: " + err);
+                                }
                             }
                         }
                     }
-                    else lastError = "";
                 }
                 catch (Exception ex)
                 {
@@ -144,13 +220,13 @@ namespace iDisplaySender
                         Log("USB 直连探测异常: " + ex.Message);
                     }
                 }
-                Thread.Sleep(1200);
+                Thread.Sleep(1500);
             }
         }
 
-        private void RegisterSession(Socket socket, byte[] initialData)
+        private void RegisterSession(Socket socket, byte[] initialData, string transport, string peerLabel)
         {
-            ClientSession newSession = new ClientSession(socket, _settings, initialData);
+            ClientSession newSession = new ClientSession(socket, _settings, initialData, transport, peerLabel);
             newSession.OnLog += Log;
             newSession.OnStats += (f, k) => { Action<int, int> h = OnStats; if (h != null) h(f, k); };
             newSession.OnSessionInfo += (c, w, h) => { Action<string, int, int> eh = OnSessionInfo; if (eh != null) eh(c, w, h); };
@@ -168,6 +244,7 @@ namespace iDisplaySender
                 if (_session != null && _session.Connected) _session.Close(); // 单客户端：踢掉旧连接
                 _session = newSession;
             }
+            FireTransport(transport, peerLabel);
             SetState("connected");
             newSession.Start();
         }
@@ -225,6 +302,11 @@ namespace iDisplaySender
             private int _blackWarnings;            // 熄屏后采集全黑的提示次数（不唤醒屏幕）
             private Bitmap _lastGoodBitmap;        // 熄屏后显卡断电抓黑时的保底画面，避免接收端闪黑
             private readonly object _goodBmpLock = new object();
+            private readonly string _transport;    // "wireless" / "usb"
+            private readonly string _peerLabel;
+
+            public string Transport { get { return _transport; } }
+            public string PeerLabel { get { return _peerLabel; } }
 
             public event Action<string> OnLog;
             public event Action<int, int> OnStats;
@@ -232,7 +314,8 @@ namespace iDisplaySender
             public event Action OnDisconnected;
             public bool Connected { get { return _running; } }
 
-            public ClientSession(Socket socket, AppSettings settings, byte[] initialData)
+            public ClientSession(Socket socket, AppSettings settings, byte[] initialData,
+                                 string transport, string peerLabel)
             {
                 _socket = socket;
                 try { _socket.NoDelay = true; } catch { } // TCP_NODELAY 降延迟
@@ -242,6 +325,8 @@ namespace iDisplaySender
                 _settings = settings;
                 _allowInput = settings.AllowInput;
                 _activeQuality = settings.MjpegQuality;
+                _transport = transport ?? "wireless";
+                _peerLabel = peerLabel ?? "";
             }
 
             public void Start()

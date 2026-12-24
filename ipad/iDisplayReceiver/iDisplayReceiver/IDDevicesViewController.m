@@ -304,7 +304,9 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 }
 
 - (void)openViewerWithHost:(IDHost *)host {
-    host.transport = (_connMode == IDConnModeWired) ? @"wired" : @"wireless";
+    // 手动输入 IP 一律走无线 TCP 链路，避免在「有线连接」页签下被误报为 USB 直连
+    host.transport = ([host.source isEqualToString:@"manual"] || _connMode == IDConnModeWireless)
+        ? @"wireless" : @"wired";
     IDViewerViewController *viewer = [[IDViewerViewController alloc] initWithHost:host];
     [self.navigationController pushViewController:viewer animated:YES];
 }

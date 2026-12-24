@@ -144,6 +144,32 @@ namespace iDisplaySender
             }
         }
 
+        /// <summary>启动时尽力放行 TCP 入站（跨网手动 IP 连接所需）；非管理员时静默跳过，提权安装驱动时会再次添加。</summary>
+        public static void EnsureFirewallRule(int port)
+        {
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo("netsh.exe",
+                        "advfirewall firewall add rule name=\"iDisplayClone TCP " + port +
+                        "\" dir=in action=allow protocol=TCP localport=" + port);
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (Process p = Process.Start(psi))
+                    {
+                        if (p == null) return;
+                        p.StandardOutput.ReadToEnd();
+                        p.StandardError.ReadToEnd();
+                        p.WaitForExit(5000);
+                    }
+                }
+                catch { }
+            });
+        }
+
         private static bool IsElevated()
         {
             try
@@ -243,38 +269,57 @@ namespace iDisplaySender
                     }
                 }
 
-                // 关键：主动重启 Root\MTTVDD 设备触发 IddCx 重新枚举显示器目标。
-                // 仅 pnputil /add-driver + SetupAPI 创建设备时，Windows 常不会立即枚举出活动显示器。
-                int rstHr = RunProcess(pnputil, "/restart-device \"ROOT\\MTTVDD\\0000\"", 30000);
-                log("pnputil /restart-device 返回 " + rstHr);
+                // 关键：先禁用再启用 Root\MTTVDD，强制 UMDF 驱动重新执行 EvtDeviceStart ->
+                // IddCxMonitorArrival。仅 pnputil /add-driver 或 /restart-device 时，Windows
+                // 常只枚举出适配器与分辨率模式，但 targetAvailable=0（无监视器到达桌面），
+                // 表现为「扩展投屏黑屏」。
+                RunProcess(pnputil, "/disable-device \"ROOT\\MTTVDD\\0000\"", 20000);
+                Thread.Sleep(600);
+                int enHr = RunProcess(pnputil, "/enable-device \"ROOT\\MTTVDD\\0000\"", 30000);
+                log("重新启用 Root\\MTTVDD 设备返回 " + enHr);
                 string adapter = FindVirtualAdapter();
                 log("MttVDD 显示适配器: " + (adapter ?? "尚未枚举"));
 
-                if (string.IsNullOrEmpty(adapter))
+                // 等待 IddCx 报告监视器可用（targetAvailable=1）
+                for (int i = 0; i < 40; i++)
+                {
+                    if (HasAvailableVirtualTarget()) break;
+                    Thread.Sleep(250);
+                }
+                log("IddCx 虚拟监视器目标: " + (HasAvailableVirtualTarget() ? "已到达" : "未到达（需重启 WUDFRd）"));
+
+                if (string.IsNullOrEmpty(adapter) || !HasAvailableVirtualTarget())
                 {
                     // WUDFRd 反射器加载失败时，所有 UMDF 虚拟显示驱动都无法枚举；
                     // 以管理员身份重启反射器服务再重新触发设备枚举。
-                    log("UMDF 反射器未枚举出虚拟显示适配器，尝试重启 WUDFRd 服务...");
+                    log("UMDF 反射器未枚举出虚拟显示目标，尝试重启 WUDFRd 服务...");
                     RunProcess("sc.exe", "stop WUDFRd", 10000);
                     RunProcess("sc.exe", "start WUDFRd", 10000);
                     Thread.Sleep(1500);
-                    RunProcess(pnputil, "/restart-device \"ROOT\\MTTVDD\\0000\"", 30000);
+                    RunProcess(pnputil, "/disable-device \"ROOT\\MTTVDD\\0000\"", 20000);
+                    RunProcess(pnputil, "/enable-device \"ROOT\\MTTVDD\\0000\"", 30000);
+                    for (int i = 0; i < 40; i++)
+                    {
+                        if (HasAvailableVirtualTarget()) break;
+                        Thread.Sleep(250);
+                    }
                     adapter = FindVirtualAdapter();
-                    log("重启 WUDFRd 后 MttVDD 显示适配器: " + (adapter ?? "尚未枚举"));
+                    log("重启 WUDFRd 后 MttVDD 显示适配器: " + (adapter ?? "尚未枚举") +
+                        "，目标: " + (HasAvailableVirtualTarget() ? "已到达" : "未到达"));
                 }
 
-                // 等待 IddCx 枚举出新的显示器目标
-                for (int i = 0; i < 40; i++)
+                // 优先用现代 DisplayConfig API 把虚拟目标激活为主屏右侧的扩展桌面
+                int dcHr = ActivateVirtualDisplay(clientW, clientH);
+                log("DisplayConfig 激活虚拟扩展屏返回 " + dcHr);
+                if (FindTargetScreen() == null)
                 {
-                    if (FindTargetScreen() != null) break;
-                    Thread.Sleep(250);
+                    int cfgHr = ConfigureExtendTopology(clientW, clientH);
+                    log("配置扩展桌面拓扑(ChangeDisplaySettingsEx)返回 " + cfgHr);
                 }
-                int cfgHr = ConfigureExtendTopology(clientW, clientH);
-                log("配置扩展桌面拓扑返回 " + cfgHr);
                 Screen s = FindTargetScreen();
                 result = s != null
                     ? "OK|虚拟扩展屏已就绪 " + s.Bounds.Width + "x" + s.Bounds.Height + " @" + s.Bounds.X + "," + s.Bounds.Y
-                    : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器（" + DiagnoseWudfFailure(adapter, cfgHr) +
+                    : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器（" + DiagnoseWudfFailure(adapter, dcHr) +
                       "）；请重启电脑后重选「扩展」";
             }
             catch (Exception ex)
@@ -676,13 +721,204 @@ namespace iDisplaySender
                 bestMode.dmDisplayFrequency = 60;
             }
 
-            bestMode.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            bestMode.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | 0x00000080 /* DM_DISPLAYFREQUENCY */;
+            if (bestMode.dmDisplayFrequency < 30) bestMode.dmDisplayFrequency = 60;
+            bestMode.dmDeviceName = secondaryName;
             bestMode.dmPositionX = primary.Bounds.Right;
             bestMode.dmPositionY = primary.Bounds.Top;
             int r1 = ChangeDisplaySettingsEx(secondaryName, ref bestMode, IntPtr.Zero,
-                                             CDS_UPDATEREGISTRY | CDS_GLOBAL, IntPtr.Zero);
+                                             CDS_UPDATEREGISTRY, IntPtr.Zero);
             int r2 = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
             return r1 == DISP_CHANGE_SUCCESSFUL ? r2 : r1;
+        }
+
+        #endregion
+
+        #region DisplayConfig (Win10 IddCx 虚拟监视器激活)
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_LUID { public uint LowPart; public int HighPart; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_RATIONAL { public uint Numerator; public uint Denominator; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_POINTL { public int x; public int y; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_PATH_SOURCE_INFO
+        {
+            public DC_LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint statusFlags;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_PATH_TARGET_INFO
+        {
+            public DC_LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint outputTechnology;
+            public uint rotation;
+            public uint scaling;
+            public DC_RATIONAL refreshRate;
+            public uint scanLineOrdering;
+            public int targetAvailable;
+            public uint statusFlags;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_PATH_INFO
+        {
+            public DC_PATH_SOURCE_INFO sourceInfo;
+            public DC_PATH_TARGET_INFO targetInfo;
+            public uint flags;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_SOURCE_MODE
+        {
+            public uint pixelFormat;
+            public uint width;
+            public uint height;
+            public DC_POINTL position;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DC_MODE_INFO
+        {
+            public uint infoType;
+            public uint id;
+            public DC_LUID adapterId;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 40)]
+            public byte[] union;
+        }
+
+        private const uint QDC_ALL_PATHS = 0x00000001;
+        private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+        private const uint DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
+        private const uint DISPLAYCONFIG_PATH_MODE_IDX_INVALID = 0xFFFFFFFF;
+        private const uint DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE = 1;
+        private const uint DISPLAYCONFIG_PIXELFORMAT_32BPP = 4;
+        private const uint SDC_APPLY = 0x00000080;
+        private const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
+        private const uint SDC_ALLOW_CHANGES = 0x00000004;
+        private const uint SDC_SAVE_TO_DATABASE = 0x00000200;
+
+        [DllImport("user32.dll")]
+        private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
+        [DllImport("user32.dll")]
+        private static extern int QueryDisplayConfig(uint flags, ref uint numPaths,
+            [Out] DC_PATH_INFO[] pathArray, ref uint numModes, [Out] DC_MODE_INFO[] modeArray, IntPtr topologyHandle);
+        [DllImport("user32.dll")]
+        private static extern int SetDisplayConfig(uint numPaths, DC_PATH_INFO[] pathArray,
+            uint numModes, DC_MODE_INFO[] modeArray, uint flags);
+
+        private static int QueryPaths(uint flags, out DC_PATH_INFO[] paths, out DC_MODE_INFO[] modes)
+        {
+            paths = new DC_PATH_INFO[0];
+            modes = new DC_MODE_INFO[0];
+            uint n = 0, m = 0;
+            int hr = GetDisplayConfigBufferSizes(flags, out n, out m);
+            if (hr != 0 || n == 0 || m == 0) return hr;
+            paths = new DC_PATH_INFO[n];
+            modes = new DC_MODE_INFO[m];
+            hr = QueryDisplayConfig(flags, ref n, paths, ref m, modes, IntPtr.Zero);
+            if (hr == 0)
+            {
+                Array.Resize(ref paths, (int)n);
+                Array.Resize(ref modes, (int)m);
+            }
+            return hr;
+        }
+
+        /// <summary>虚拟显示驱动是否已通过 IddCx 报告可用监视器目标（targetAvailable=1）。</summary>
+        private static bool HasAvailableVirtualTarget()
+        {
+            DC_PATH_INFO[] active, all;
+            DC_MODE_INFO[] activeModes, allModes;
+            if (QueryPaths(QDC_ONLY_ACTIVE_PATHS, out active, out activeModes) != 0 ||
+                QueryPaths(QDC_ALL_PATHS, out all, out allModes) != 0) return false;
+            DC_LUID primaryAdapter = active.Length > 0 ? active[0].targetInfo.adapterId : new DC_LUID();
+            foreach (DC_PATH_INFO p in all)
+            {
+                if (p.targetInfo.targetAvailable == 0) continue;
+                if ((p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0) continue;
+                if (p.targetInfo.adapterId.LowPart == primaryAdapter.LowPart &&
+                    p.targetInfo.adapterId.HighPart == primaryAdapter.HighPart) continue;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 通过 Windows DisplayConfig API 激活 IddCx 虚拟显示器，并放到主屏右侧组成扩展桌面。
+        /// 比 ChangeDisplaySettingsEx 更适合 IddCx：显式保留现有活动路径，只新增一条虚拟目标路径。
+        /// </summary>
+        private static int ActivateVirtualDisplay(int clientW, int clientH)
+        {
+            DC_PATH_INFO[] active, all;
+            DC_MODE_INFO[] activeModes, allModes;
+            int hr = QueryPaths(QDC_ONLY_ACTIVE_PATHS, out active, out activeModes);
+            if (hr != 0 || active.Length == 0) return hr == 0 ? -1 : hr;
+            hr = QueryPaths(QDC_ALL_PATHS, out all, out allModes);
+            if (hr != 0) return hr;
+
+            DC_LUID primaryAdapter = active[0].targetInfo.adapterId;
+            DC_PATH_INFO candidate = new DC_PATH_INFO();
+            bool found = false;
+            foreach (DC_PATH_INFO p in all)
+            {
+                if (p.targetInfo.targetAvailable == 0) continue;
+                if ((p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0) continue;
+                if (p.targetInfo.adapterId.LowPart == primaryAdapter.LowPart &&
+                    p.targetInfo.adapterId.HighPart == primaryAdapter.HighPart) continue;
+                candidate = p;
+                found = true;
+                break;
+            }
+            if (!found) return -2; // 虚拟监视器尚未到达
+
+            Screen primary = Screen.PrimaryScreen;
+            if (primary == null) return -3;
+            double aspect = clientW > 64 && clientH > 64 ? (double)clientW / clientH : 4.0 / 3.0;
+            int width = aspect > 1.3 ? 1600 : 1280;
+            int height = aspect > 1.3 ? 1200 : 960;
+
+            // 保留全部现有活动路径与模式，再追加一条虚拟路径 + 一个源模式
+            int totalPaths = active.Length + 1;
+            int totalModes = activeModes.Length + 1;
+            DC_PATH_INFO[] paths = new DC_PATH_INFO[totalPaths];
+            DC_MODE_INFO[] modes = new DC_MODE_INFO[totalModes];
+            Array.Copy(active, paths, active.Length);
+            Array.Copy(activeModes, modes, activeModes.Length);
+
+            DC_PATH_INFO vp = new DC_PATH_INFO();
+            vp.sourceInfo = candidate.sourceInfo;
+            vp.targetInfo = candidate.targetInfo;
+            vp.sourceInfo.modeInfoIdx = (uint)activeModes.Length;
+            vp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            vp.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            paths[active.Length] = vp;
+
+            DC_SOURCE_MODE sm = new DC_SOURCE_MODE();
+            sm.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
+            sm.width = (uint)width;
+            sm.height = (uint)height;
+            sm.position = new DC_POINTL { x = primary.Bounds.Right, y = primary.Bounds.Top };
+            DC_MODE_INFO vm = new DC_MODE_INFO();
+            vm.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+            vm.id = candidate.sourceInfo.id;
+            vm.adapterId = candidate.sourceInfo.adapterId;
+            vm.union = new byte[40];
+            byte[] smBytes = new byte[Marshal.SizeOf(typeof(DC_SOURCE_MODE))];
+            IntPtr tmp = Marshal.AllocHGlobal(smBytes.Length);
+            try
+            {
+                Marshal.StructureToPtr(sm, tmp, false);
+                Marshal.Copy(tmp, smBytes, 0, smBytes.Length);
+            }
+            finally { Marshal.FreeHGlobal(tmp); }
+            Buffer.BlockCopy(smBytes, 0, vm.union, 0, smBytes.Length);
+            modes[activeModes.Length] = vm;
+
+            return SetDisplayConfig((uint)totalPaths, paths, (uint)totalModes, modes,
+                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
         }
 
         #endregion

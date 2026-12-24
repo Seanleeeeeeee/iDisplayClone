@@ -28,6 +28,7 @@
     NSString *_infoBase;
     UILongPressGestureRecognizer *_longPress;
     CGFloat _lastScrollY;
+    UILabel *_noticeLabel;     // 扩展桌面未就绪 / 跨网连接失败时显示明确说明，避免纯黑屏
 }
 @end
 
@@ -55,6 +56,16 @@
     _videoView = [[IDVideoView alloc] initWithFrame:self.view.bounds];
     _videoView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_videoView];
+
+    _noticeLabel = [[UILabel alloc] initWithFrame:CGRectMake(28, 0, self.view.frame.size.width - 56, 160)];
+    _noticeLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    _noticeLabel.center = CGPointMake(self.view.center.x, self.view.center.y);
+    _noticeLabel.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    _noticeLabel.font = [UIFont systemFontOfSize:15];
+    _noticeLabel.numberOfLines = 0;
+    _noticeLabel.textAlignment = NSTextAlignmentCenter;
+    _noticeLabel.hidden = YES;
+    [self.view addSubview:_noticeLabel];
 
     // 顶部运行指示栏（与 Windows 端一致的深色卡片风格）
     _topBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, 76)];
@@ -245,12 +256,20 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 #pragma mark - 流客户端回调
 
+- (void)showNotice:(NSString *)text {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_noticeLabel.text = text;
+        self->_noticeLabel.hidden = (text.length == 0);
+    });
+}
+
 - (void)streamClient:(id)client didReceiveFrame:(NSData *)frame type:(IDFrameType)type keyframe:(BOOL)keyframe {
     if (type == IDFrameTypeH264) {
         [_decoder decodeFrame:frame keyframe:keyframe];
     } else if (type == IDFrameTypeMjpeg) {
         [_videoView displayJPEG:frame];
     }
+    if (!self->_noticeLabel.hidden) [self showNotice:nil];
 }
 
 - (void)streamClient:(id)client didConnectWithCodec:(NSString *)codec width:(int)w height:(int)h audio:(BOOL)audio {
@@ -260,10 +279,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     _controlEnabled = _client.inputEnabled; // 熄屏等模式下同样由电脑端「更多设置」决定，且不唤醒电脑屏幕
     if (_client.notice.length > 0) {
         [self updateStatus:_client.notice]; // 扩展桌面未就绪等异常明确提示，避免纯黑屏无说明
+        [self showNotice:_client.notice];
     } else {
         [self updateStatus:[NSString stringWithFormat:@"投屏运行中 · %@%@%@%@", mode,
                             secondOnly ? @"（电脑已熄屏，触控不唤醒）" : @"",
                             audio ? @" · 声音开" : @"", _controlEnabled ? @"" : @" · 仅观看"]];
+        [self showNotice:nil];
     }
     _infoBase = [NSString stringWithFormat:@"%dx%d · %@%@", w, h, codec, adaptive];
     [self updateInfo:[_infoBase stringByAppendingFormat:@" · 触摸%@", _controlEnabled ? @"开" : @"关"]];
@@ -294,6 +315,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 
 - (void)streamClientDidDisconnect:(id)client reason:(NSString *)reason {
     [self updateStatus:[NSString stringWithFormat:@"连接断开: %@（自动重连中）", reason ?: @""]];
+    if (_host != nil && _host.ip.length > 0 && ![_host.ip isEqualToString:@"USB"]) {
+        [self showNotice:[NSString stringWithFormat:@"无法连接电脑 %@:%d\n请确认两端网络可互相路由，且电脑防火墙已放行 TCP 8900",
+                          _host.ip, _host.tcpPort]];
+    }
     [self updateInfo:@"-- x --  ·  编码: --"];
     _infoBase = nil;
     [self setDotColor:[UIColor colorWithWhite:0.56 alpha:1.0]];

@@ -28,6 +28,9 @@ namespace iDisplaySender
         private string _manualIp = "";
         private bool _initialized; // InitializeComponent 期间屏蔽设置事件，避免 _settings 未就绪时空引用
         private bool _waitingForDevice;
+        private PeerDevice _usbPeer; // usbmux 自动识别的 USB 设备（不经过 UDP 发现）
+        private string _currentTransport = "wireless";
+        private string _currentPeerLabel = "";
         private const int HotkeyId = 0x5A01;
         private const uint WM_HOTKEY = 0x0312;
         private const uint MOD_CONTROL = 0x0002;
@@ -62,6 +65,8 @@ namespace iDisplaySender
             _server.OnStateChanged += OnStateChanged;
             _server.OnStats += OnStats;
             _server.OnSessionInfo += OnSessionInfo;
+            _server.OnUsbDevice += OnUsbDevice;
+            _server.OnTransport += OnTransport;
             _server.Start();
 
             _discovery = new DeviceDiscovery(_settings, Environment.OSVersion.VersionString);
@@ -77,6 +82,7 @@ namespace iDisplaySender
             UsbDeviceMonitor.Instance.Start();
 
             OnLog("服务已启动，等待 iPhone/iPad 接收端...");
+            VirtualDisplayManager.EnsureFirewallRule(_settings.TcpPort);
             if (_settings.CaptureSource == CaptureMode.Extend) EnsureExtendDisplayAsync();
         }
 
@@ -180,8 +186,10 @@ namespace iDisplaySender
             DateTime now = DateTime.UtcNow;
             lock (_devicesLock)
             {
+                if (_usbPeer != null) _usbPeer.LastSeen = now;
                 for (int i = _allDevices.Count - 1; i >= 0; i--)
                 {
+                    if (_allDevices[i] == _usbPeer) continue;
                     if (!_allDevices[i].IsManual && (now - _allDevices[i].LastSeen).TotalSeconds > 9)
                         _allDevices.RemoveAt(i);
                 }
@@ -198,7 +206,7 @@ namespace iDisplaySender
                     LastSeen = now
                 });
             }
-            Dispatcher.Invoke(() => RefreshVisibleDevices());
+            Dispatcher.Invoke(() => { RefreshVisibleDevices(); UpdateConnectionHint(); });
         }
 
         private void OnUsbChanged(string action)
@@ -247,6 +255,50 @@ namespace iDisplaySender
             {
                 UsbStatusText.Text = "已连接 " + joined + "，等待设备端授权";
             }
+        }
+
+        /// <summary>usbmux 探测到 USB 设备：登记到设备列表，使有线投屏时列表可见。</summary>
+        private void OnUsbDevice(string serial, int deviceId, bool present)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                lock (_devicesLock)
+                {
+                    if (_usbPeer != null)
+                    {
+                        _allDevices.Remove(_usbPeer);
+                        _usbPeer = null;
+                    }
+                    if (present && !string.IsNullOrEmpty(serial))
+                    {
+                        string shortId = serial.Length > 10 ? serial.Substring(0, 10) : serial;
+                        _usbPeer = new PeerDevice
+                        {
+                            Name = "iPhone/iPad（USB 直连）",
+                            Ip = "USB · " + shortId,
+                            Os = "iOS/iPadOS · DeviceID=" + deviceId,
+                            Source = "USB",
+                            IsManual = true,
+                            LastSeen = DateTime.UtcNow
+                        };
+                        _allDevices.Add(_usbPeer);
+                    }
+                }
+                RefreshVisibleDevices();
+                UpdateUsbStatus();
+                UpdateConnectionHint();
+            });
+        }
+
+        private void OnTransport(string transport, string label)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _currentTransport = transport ?? "wireless";
+                _currentPeerLabel = label ?? "";
+                TargetInfo.Text = "目标: " + (_currentPeerLabel.Length > 0 ? _currentPeerLabel : "--");
+                UpdateConnectionHint();
+            });
         }
 
         private void OnPeerFound(string name, string ip, string os, string mode)
@@ -331,6 +383,7 @@ namespace iDisplaySender
             if (!_initialized) return;
             _settings.ConnectMode = WiredRadio.IsChecked == true ? ConnectionMode.WiredDirect : ConnectionMode.AutoDiscover;
             _settings.Save();
+            if (_server != null) _server.NotifyConnectionModeChanged();
             ApplyConnectModeUi();
             if (_settings.ConnectMode == ConnectionMode.WiredDirect)
             {
@@ -341,6 +394,7 @@ namespace iDisplaySender
             {
                 OnLog("无线连接模式：同一网络自动发现；不同网络可在设备端输入本机 IP");
             }
+            UpdateConnectionHint();
         }
 
         private void ApplyConnectModeUi()
@@ -350,6 +404,47 @@ namespace iDisplaySender
             AvailableDevicesTitle.Text = wired ? "可用设备（USB 自动识别）" : "可用设备（无线 · 局域网）";
             if (wired) UpdateUsbStatus();
             RefreshVisibleDevices();
+            UpdateConnectionHint();
+        }
+
+        /// <summary>中间区域按当前无线/有线模式与实时链路显示对应连接提示。</summary>
+        private void UpdateConnectionHint()
+        {
+            if (HintText == null || _settings == null) return;
+            bool wired = _settings.ConnectMode == ConnectionMode.WiredDirect;
+            bool running = _server != null && _server.IsConnected;
+            if (TransportBadgeText != null)
+                TransportBadgeText.Text = wired ? "有线连接" : "无线连接";
+
+            if (running)
+            {
+                string link = wired
+                    ? "USB 有线直连" + (_currentPeerLabel.Contains("·") ? "（" + _currentPeerLabel.Substring(_currentPeerLabel.IndexOf('·') + 1).Trim() + "）" : "")
+                    : "无线 · " + (_currentPeerLabel.Length > 0 ? _currentPeerLabel : "TCP " + _settings.TcpPort);
+                string mode = _settings.CaptureSource == CaptureMode.SecondScreenOnly
+                    ? "主屏已熄屏，接收端触控/外接键鼠不唤醒；仅电脑本机键鼠唤醒，Ctrl+Alt+Shift+D 退出"
+                    : "投屏中，可在 iPhone/iPad 上全屏观看与控制";
+                HintText.Text = link + "\n" + mode;
+                return;
+            }
+            if (_server != null && _server.AutoConnectSuppressed)
+            {
+                HintText.Text = wired
+                    ? "已手动断开，自动重连已暂停（不重新拉起投屏）\n重新插拔 USB 数据线或切换连接模式可再次自动投屏"
+                    : "已手动断开，自动重连已暂停\n在 iPhone/iPad 重新选择电脑即可再次连接";
+                return;
+            }
+            if (wired)
+            {
+                HintText.Text = "有线连接：USB 数据线连接并信任此电脑\n在 iPad 选「有线连接」即自动投屏，无需输入 IP 或 USB 网络共享";
+            }
+            else
+            {
+                List<string> ips = LocalIpAddresses();
+                string first = ips.Count > 0 ? ips[0] : "本机 IP";
+                HintText.Text = "无线连接：同一 WiFi 自动发现电脑；非同一网络请在 iPad 点「输入 IP」\n填写本机 IP " +
+                                first + ":" + _settings.TcpPort + "（多网卡时任选可达地址）";
+            }
         }
 
         private static List<string> LocalIpAddresses()
@@ -389,8 +484,9 @@ namespace iDisplaySender
 
         private void Disconnect_Click(object sender, RoutedEventArgs e)
         {
-            _server.Disconnect();
-            OnLog("已手动断开投屏，接收端将返回主界面");
+            _server.Disconnect(true); // 暂停自动重连，避免 USB 插着时无限循环重新开启投屏
+            OnLog("已手动断开投屏，接收端将返回主界面；自动重连已暂停，重新插拔 USB 或切换连接模式可再次自动投屏");
+            UpdateConnectionHint();
         }
 
         // ---------- 投屏源 ----------
@@ -605,9 +701,7 @@ namespace iDisplaySender
                         StatusDot.Fill = Application.Current.Resources["OkBrush"] as Brush;
                         StatusText.Text = "投屏运行中";
                         DisconnectButton.IsEnabled = true;
-                        HintText.Text = _settings.CaptureSource == CaptureMode.SecondScreenOnly
-                            ? "主屏已熄屏，接收端触控/外接键鼠不唤醒；仅电脑本机键鼠唤醒，Ctrl+Alt+Shift+D 退出"
-                            : "投屏中，可在 iPhone/iPad 上全屏观看与控制";
+                        UpdateConnectionHint();
                         break;
                     case "listening":
                         StatusDot.Fill = Application.Current.Resources["IdleBrush"] as Brush;
@@ -616,7 +710,7 @@ namespace iDisplaySender
                         ResolutionText.Text = "自适应";
                         RunCodecText.Text = "编码: --";
                         RunFpsText.Text = "自适应 · 基准 " + (_settings.Fps > 0 ? _settings.Fps : 30) + " fps";
-                        HintText.Text = "在 iPhone/iPad 打开接收端，等待发现本机后连接";
+                        UpdateConnectionHint();
                         break;
                     case "error":
                         StatusDot.Fill = Application.Current.Resources["ErrBrush"] as Brush;
@@ -643,7 +737,6 @@ namespace iDisplaySender
                 if (fps > 0)
                 {
                     RunFpsText.Text = (_settings.AdaptiveQuality ? "自适应 · 当前 " : "") + fps + " fps";
-                    HintText.Text = "投屏中 · " + fps + " FPS / " + kbps + " kbps";
                 }
             });
         }

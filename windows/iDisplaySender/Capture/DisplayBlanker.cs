@@ -28,6 +28,8 @@ namespace iDisplaySender
         private const uint WM_QUIT = 0x0012;
         private const int HoldSeconds = 30;
         private const int HardwareWakeDelayMs = 700; // 硬件输入延迟确认，避免接收端侧键鼠造成亮灭闪屏
+        private const int StartupIgnoreMs = 3000;    // 启动/切模式后屏蔽本机鼠标键盘残留事件，避免刚熄屏即被唤醒
+        private const int ReblankIntervalMs = 1500;  // 幂等补发熄屏间隔，确保物理屏真正断电且不闪屏
 
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT { public int x; public int y; }
@@ -102,6 +104,10 @@ namespace iDisplaySender
         private bool _pendingWake;
         private DateTime _confirmOffAt = DateTime.MinValue; // 熄屏后短暂补发，防止个别窗口漏收
         private int _confirmOffCount;
+        private DateTime _ignoreHardwareUntil = DateTime.MinValue;
+        private DateTime _lastHardwareEvent = DateTime.MinValue;
+        private DateTime _lastHardwareWake = DateTime.MinValue;
+        private int _hardwareBurst;
         private Thread _watchThread;
 
         public bool Active { get { lock (_sync) return _active; } }
@@ -117,6 +123,10 @@ namespace iDisplaySender
                 _pendingWake = false;
                 _pendingWakeAt = DateTime.MinValue;
                 _holdUntil = DateTime.MinValue;
+                _ignoreHardwareUntil = DateTime.UtcNow.AddMilliseconds(StartupIgnoreMs);
+                _lastHardwareEvent = DateTime.MinValue;
+                _lastHardwareWake = DateTime.MinValue;
+                _hardwareBurst = 0;
                 EnsureHooks();
                 // Win10 对 SC_MONITORPOWER 广播有前台线程要求：必须在 WPF UI 线程执行，
                 // 否则后台网络线程发出的熄屏广播会被系统忽略（表现为「不能熄屏」）。
@@ -140,30 +150,43 @@ namespace iDisplaySender
                 if (!_active) return;
                 _pendingWake = false; // 接收端活动优先：取消任何尚未生效的硬件唤醒
                 if (_powerOff) return; // 已在熄屏状态，不重复发 SC_MONITORPOWER，避免亮灭闪屏
-                if (DateTime.UtcNow < _holdUntil) return; // 本机硬件刚唤醒的保持期内尊重本机操作
+                // 若本机硬件刚刚（1 秒内）主动唤醒则尊重本机操作；否则把保持期收紧并立即重熄，
+                // 防止接收端连续触控时屏幕长时间保持常亮（看起来像「仅电脑屏幕」模式）。
+                if (DateTime.UtcNow - _lastHardwareWake < TimeSpan.FromSeconds(1)) return;
+                _holdUntil = DateTime.UtcNow.AddMilliseconds(250);
                 DispatchPower(false);
                 _powerOff = true;
+                _confirmOffCount = 0;
+                _confirmOffAt = DateTime.UtcNow.AddMilliseconds(300);
             }
         }
 
         /// <summary>
-        /// 检测到真实键鼠硬件输入：延迟 350ms 再唤醒。
-        /// 若期间收到接收端回传输入（AfterTouchInput）则取消唤醒，
-        /// 从而区分「Windows 本机硬件键鼠」与「接收端外接键鼠/触控」，彻底消除闪屏。
+        /// 检测到真实键鼠硬件输入：启动宽限期内忽略，之后需连续硬件活动（去抖）才延迟唤醒，
+        /// 避免单次 USB 枚举/系统事件或点击模式切换造成反复亮灭闪屏。
+        /// 若期间收到接收端回传输入（AfterTouchInput）则取消唤醒。
         /// </summary>
         private void OnHardwareActivity()
         {
             lock (_sync)
             {
                 if (!_active) return;
+                DateTime now = DateTime.UtcNow;
+                if (now < _ignoreHardwareUntil) return;
+                if ((now - _lastHardwareEvent).TotalMilliseconds < 120) return; // 同一输入事件去重
+                if ((now - _lastHardwareEvent).TotalMilliseconds > 900) _hardwareBurst = 0;
+                _lastHardwareEvent = now;
+                _hardwareBurst++;
+
                 if (_powerOff)
                 {
+                    if (_hardwareBurst < 2) return; // 单次抖动不唤醒
                     _pendingWake = true;
-                    _pendingWakeAt = DateTime.UtcNow.AddMilliseconds(HardwareWakeDelayMs);
+                    _pendingWakeAt = now.AddMilliseconds(HardwareWakeDelayMs);
                 }
                 else
                 {
-                    _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
+                    _holdUntil = now.AddSeconds(HoldSeconds);
                 }
             }
         }
@@ -182,18 +205,18 @@ namespace iDisplaySender
                         {
                             _pendingWake = false;
                             if (_powerOff) { DispatchPower(true); _powerOff = false; }
+                            _lastHardwareWake = DateTime.UtcNow;
                             _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
+                            _confirmOffAt = DateTime.MinValue;
                         }
                     }
                     else if (_powerOff && _confirmOffAt != DateTime.MinValue &&
                              DateTime.UtcNow >= _confirmOffAt)
                     {
                         _confirmOffCount++;
-                        DispatchPower(false); // 幂等补发，确保物理屏真实断电
-                        if (_confirmOffCount < 2)
-                            _confirmOffAt = DateTime.UtcNow.AddMilliseconds(600);
-                        else
-                            _confirmOffAt = DateTime.MinValue;
+                        DispatchPower(false); // 幂等补发，确保物理屏真实断电且不闪屏
+                        // 前两次快速补发防止个别窗口漏收，之后每 1.5 秒幂等补发一次
+                        _confirmOffAt = DateTime.UtcNow.AddMilliseconds(_confirmOffCount < 2 ? 600 : ReblankIntervalMs);
                     }
                     else if (!_powerOff && DateTime.UtcNow >= _holdUntil)
                     {
@@ -302,7 +325,7 @@ namespace iDisplaySender
                 IntPtr msgResult;
                 SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
                                    new IntPtr((int)SC_MONITORPOWER), state,
-                                   SMTO_ABORTIFHUNG, 300, out msgResult);
+                                   SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 250, out msgResult);
             }
             catch { }
         }
