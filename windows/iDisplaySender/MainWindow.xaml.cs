@@ -225,15 +225,28 @@ namespace iDisplaySender
         {
             if (UsbStatusText == null) return;
             List<string> names = UsbDeviceMonitor.Instance.ConnectedDeviceNames();
-            bool netReady = UsbDeviceMonitor.IsUsbNetworkReady;
             if (names.Count == 0)
+            {
                 UsbStatusText.Text = "等待 USB 数据线连接 iPhone/iPad...";
-            else if (!netReady)
-                UsbStatusText.Text = "已连接 " + string.Join("、", names.ToArray()) +
-                                     "，请在设备端点「信任此电脑」并启用 USB 网络共享";
-            else
-                UsbStatusText.Text = "已识别 " + string.Join("、", names.ToArray()) +
-                                     "（USB 网络就绪），等待设备端进入「有线连接」";
+                return;
+            }
+            string joined = string.Join("、", names.ToArray());
+            try
+            {
+                if (!UsbMuxClient.IsServiceAvailable())
+                {
+                    UsbStatusText.Text = "已连接 " + joined + "，但未找到 Apple Mobile Device Service（请安装 iTunes / Apple Mobile Device Support）";
+                    return;
+                }
+                List<UsbMuxClient.UsbDevice> devs = UsbMuxClient.ListDevices();
+                UsbStatusText.Text = devs.Count > 0
+                    ? "已识别 " + joined + "（USB 直连就绪），等待设备端进入「有线连接」"
+                    : "已连接 " + joined + "，请解锁设备并点「信任此电脑」";
+            }
+            catch
+            {
+                UsbStatusText.Text = "已连接 " + joined + "，等待设备端授权";
+            }
         }
 
         private void OnPeerFound(string name, string ip, string os, string mode)
@@ -321,7 +334,7 @@ namespace iDisplaySender
             ApplyConnectModeUi();
             if (_settings.ConnectMode == ConnectionMode.WiredDirect)
             {
-                OnLog("有线连接模式：USB 数据线连接后自动识别设备，无需输入 IP");
+                OnLog("有线连接模式：USB 数据线直连（usbmux）自动识别设备，无需输入 IP 或 USB 网络共享");
                 if (_discovery != null) _discovery.NotifyUsbAttached();
             }
             else

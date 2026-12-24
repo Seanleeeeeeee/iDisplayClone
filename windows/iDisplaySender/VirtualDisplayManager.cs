@@ -170,6 +170,12 @@ namespace iDisplaySender
                 throw new InvalidOperationException("创建虚拟显示设备需要 64 位进程（32 位进程会返回 ERROR_IN_WOW64），请以 64 位方式启动 iDisplaySender.exe");
             try
             {
+                // 允许跨网段手动 IP 直连 TCP 端口（Win10 防火墙默认阻止入站）
+                int tcpPort = AppSettings.Load().TcpPort;
+                RunProcess("netsh.exe", "advfirewall firewall add rule name=\"iDisplayClone TCP " + tcpPort +
+                           "\" dir=in action=allow protocol=TCP localport=" + tcpPort, 10000);
+                log("已放行 TCP " + tcpPort + " 入站（跨网手动 IP 连接所需）");
+
                 string inf = LocateDriverDir();
                 if (string.IsNullOrEmpty(inf) || !File.Exists(Path.Combine(inf, "MttVDD.inf")))
                     throw new FileNotFoundException("未找到虚拟显示驱动文件 MttVDD.inf");
@@ -187,6 +193,28 @@ namespace iDisplaySender
 
                 string pnputil = FindPnpUtil();
                 if (string.IsNullOrEmpty(pnputil)) throw new FileNotFoundException("未找到 64 位 pnputil.exe");
+
+                // 驱动配置必须放在驱动能读到的位置；否则不会按接收端比例枚举显示器
+                InstallDriverSettings(dst, clientW, clientH, log);
+
+                // 若系统装的是新版本（如 26.12.3 依赖 d3d12 / IddCx 1.11，Win10 上会 0xC00000E5），
+                // 必须先卸载旧驱动包再安装随包的 Win10 兼容版本，否则 pnputil 不会自动降级。
+                string umdfDll = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                                              "drivers", "UMDF", "MttVDD.dll");
+                string bundledDll = Path.Combine(dst, "MttVDD.dll");
+                bool needUpdate = !File.Exists(umdfDll) || !File.Exists(bundledDll) ||
+                                  new FileInfo(umdfDll).Length != new FileInfo(bundledDll).Length;
+                if (needUpdate)
+                {
+                    string oldOem = FindPublishedMttVddInf(pnputil);
+                    if (!string.IsNullOrEmpty(oldOem))
+                    {
+                        int delHr = RunProcess(pnputil, "/delete-driver " + oldOem + " /uninstall /force", 30000);
+                        log("卸载旧虚拟显示驱动 " + oldOem + " 返回 " + delHr);
+                    }
+                    Thread.Sleep(500);
+                }
+
                 int addHr = RunProcess(pnputil, "/add-driver \"" + dstInf + "\" /install", 30000);
                 log("pnputil /add-driver 返回 " + addHr + "（已存在驱动包时也会返回 5，继续创建设备）");
                 if (addHr == -2) throw new TimeoutException("pnputil 安装驱动超时");
@@ -197,13 +225,23 @@ namespace iDisplaySender
                     log("创建 Root\\MttVDD 设备返回 " + devHr + DescribeWin32Error(devHr));
                     if (devHr != 0)
                     {
-                        // 驱动已注册但设备创建失败，尝试 devcon 或直接给出诊断
                         throw new InvalidOperationException("创建虚拟显示设备失败 (Win32=" + devHr +
                             DescribeWin32Error(devHr) + ")");
                     }
                     Thread.Sleep(1500); // 等 UMDF 设备完成首次初始化
                 }
-                else log("Root\\MttVDD 设备已存在");
+                else
+                {
+                    log("Root\\MttVDD 设备已存在");
+                    if (needUpdate)
+                    {
+                        // 强制把已有设备重新绑定到刚降级的驱动版本
+                        bool reboot;
+                        if (UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, "Root\\MttVDD", dstInf,
+                                                              INSTALLFLAG_FORCE, out reboot))
+                            log("已将 Root\\MttVDD 重新绑定到 Win10 兼容驱动");
+                    }
+                }
 
                 // 关键：主动重启 Root\MTTVDD 设备触发 IddCx 重新枚举显示器目标。
                 // 仅 pnputil /add-driver + SetupAPI 创建设备时，Windows 常不会立即枚举出活动显示器。
@@ -237,7 +275,7 @@ namespace iDisplaySender
                 result = s != null
                     ? "OK|虚拟扩展屏已就绪 " + s.Bounds.Width + "x" + s.Bounds.Height + " @" + s.Bounds.X + "," + s.Bounds.Y
                     : "FAIL|驱动已安装但 Windows 尚未枚举出扩展显示器（" + DiagnoseWudfFailure(adapter, cfgHr) +
-                      "）；请重启电脑，或以管理员运行 sfc /scannow 修复系统 UMDF 组件";
+                      "）；请重启电脑后重选「扩展」";
             }
             catch (Exception ex)
             {
@@ -246,6 +284,81 @@ namespace iDisplaySender
             }
             _lastStatus = result;
             try { File.WriteAllText(StatusFile, result, Encoding.UTF8); } catch { }
+        }
+
+        /// <summary>把 vdd_settings.xml 写到驱动实际读取的目录，并按接收端屏幕比例补充分辨率。</summary>
+        private static void InstallDriverSettings(string driverDir, int clientW, int clientH, Action<string> log)
+        {
+            try
+            {
+                string src = Path.Combine(driverDir, "vdd_settings.xml");
+                if (!File.Exists(src)) return;
+                string xml = File.ReadAllText(src, Encoding.UTF8);
+                // 驱动按注册表 VDDPATH 查找；未设置时读取 %SystemRoot%\System32\drivers\UMDF
+                string umdfDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                                              "drivers", "UMDF");
+                string customDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                                                "VirtualDisplayDriver");
+                foreach (string dir in new string[] { umdfDir, customDir })
+                {
+                    try
+                    {
+                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        File.Copy(src, Path.Combine(dir, "vdd_settings.xml"), true);
+                    }
+                    catch (Exception ex) { log("写入虚拟显示配置到 " + dir + " 失败: " + ex.Message); }
+                }
+                try
+                {
+                    using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(
+                        @"SOFTWARE\MikeTheTech\VirtualDisplayDriver"))
+                    {
+                        if (key != null) key.SetValue("VDDPATH", umdfDir, Microsoft.Win32.RegistryValueKind.String);
+                    }
+                }
+                catch { }
+                log("虚拟显示配置已就绪: " + umdfDir + "\\vdd_settings.xml（接收端 " +
+                    clientW + "x" + clientH + "）");
+            }
+            catch (Exception ex) { log("配置虚拟显示失败: " + ex.Message); }
+        }
+
+        /// <summary>从 pnputil /enum-drivers 找出已发布的 MttVDD 驱动包名称（如 oem76.inf）。</summary>
+        private static string FindPublishedMttVddInf(string pnputil)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(pnputil, "/enum-drivers");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return null;
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(10000);
+                    string[] lines = output.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        string line = lines[i].Trim();
+                        if (line.IndexOf("mttvdd.inf", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        for (int j = Math.Max(0, i - 4); j <= Math.Min(lines.Length - 1, i + 3); j++)
+                        {
+                            string cand = lines[j].Trim();
+                            int pos = cand.IndexOf("oem", StringComparison.OrdinalIgnoreCase);
+                            if (pos >= 0 && cand.IndexOf(".inf", pos, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                string name = cand.Substring(pos);
+                                int end = name.IndexOfAny(new char[] { ' ', '\t', ':' });
+                                if (end > 0) name = name.Substring(0, end);
+                                if (name.EndsWith(".inf", StringComparison.OrdinalIgnoreCase)) return name;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
 
         private static string DescribeWin32Error(int code)
@@ -275,7 +388,7 @@ namespace iDisplaySender
                         if (msg.IndexOf("WudfRd", StringComparison.OrdinalIgnoreCase) < 0) continue;
                         if (msg.IndexOf("0xC00000E5", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             msg.IndexOf("3221226341", StringComparison.Ordinal) >= 0)
-                            return "系统 UMDF 反射器 WUDFRd 加载失败 0xC00000E5（影响所有虚拟显示驱动，非本程序驱动问题）";
+                            return "虚拟显示驱动未能加载 0xC00000E5（通常是驱动版本要求高于本机 UMDF/IddCx，需随包 Win10 兼容版本）";
                         return "系统 UMDF 反射器 WUDFRd 加载失败：" + msg.Replace("\r", " ").Replace("\n", " ");
                     }
                 }

@@ -78,6 +78,7 @@
     <Compile Include="Network\StreamServer.cs" />
     <Compile Include="VirtualDisplayManager.cs" />
     <Compile Include="UsbDeviceMonitor.cs" />
+    <Compile Include="UsbMuxClient.cs" />
     <Compile Include="Input\InputInjector.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>

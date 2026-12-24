@@ -17,6 +17,7 @@
 
 @interface IDStreamClient () {
     int _sock;
+    int _connectedSocket;
     BOOL _running;
     BOOL _connected;
     NSString *_hostIP;
@@ -44,6 +45,7 @@
     self = [super init];
     if (self) {
         _sock = -1;
+        _connectedSocket = -1;
         _autoReconnect = YES;
         _sendLock = [[NSLock alloc] init];
         _retryDelay = 1;
@@ -77,6 +79,48 @@
     _running = YES;
     [self emitStatus:[NSString stringWithFormat:@"正在连接 %@", ip]];
     [self performSelectorInBackground:@selector(connectionLoop) withObject:nil];
+}
+
+- (void)startWithConnectedSocket:(int)fd deviceName:(NSString *)name os:(NSString *)os transport:(NSString *)transport {
+    [self disconnect];
+    if (fd < 0) return;
+    _hostIP = @"USB";
+    _hostPort = 0;
+    _deviceName = [name copy];
+    _os = [os copy];
+    _transport = [transport copy] ?: @"wired";
+    _connectedSocket = fd;
+    _retryDelay = 1;
+    _controlFrameId = 0;
+    _closedByServer = NO;
+    _autoReconnect = NO;
+    _running = YES;
+    [self emitStatus:@"USB 直连已建立，正在握手"];
+    [self performSelectorInBackground:@selector(usbSessionLoop) withObject:nil];
+}
+
+- (void)usbSessionLoop {
+    @autoreleasepool {
+        int fd = _connectedSocket;
+        _connectedSocket = -1;
+        if (fd < 0) return;
+        int nodelay = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        struct timeval rtv; rtv.tv_sec = 0; rtv.tv_usec = 500000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+        [_sendLock lock];
+        _sock = fd;
+        [_sendLock unlock];
+        _lastPong = [NSDate date];
+        NSData *hello = [IDProtocol helloWithDeviceName:_deviceName os:_os
+                                                screenW:[self screenWidth] screenH:[self screenHeight]
+                                              transport:_transport];
+        [self writeRaw:hello];
+        [self readLoop];
+        [self closeSocket];
+        if (!_running || _closedByServer) return;
+        [self emitDisconnect:@"USB 连接已断开"];
+    }
 }
 
 /// 后台线程：连接 -> 读循环(含心跳) -> 断开 -> 指数退避重连

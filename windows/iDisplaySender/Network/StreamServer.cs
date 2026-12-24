@@ -23,6 +23,7 @@ namespace iDisplaySender
         private readonly AppSettings _settings;
         private TcpListener _listener;
         private Thread _acceptThread;
+        private Thread _usbThread;
         private volatile bool _running;
         private ClientSession _session;
         private readonly object _sessionLock = new object();
@@ -55,6 +56,8 @@ namespace iDisplaySender
             }
             _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "TcpAccept" };
             _acceptThread.Start();
+            _usbThread = new Thread(UsbMuxWatchLoop) { IsBackground = true, Name = "UsbMuxWatch" };
+            _usbThread.Start();
         }
 
         public bool IsConnected { get { return _session != null && _session.Connected; } }
@@ -80,31 +83,93 @@ namespace iDisplaySender
                 {
                     TcpClient client = _listener.AcceptTcpClient();
                     Log("接受到连接 " + client.Client.RemoteEndPoint);
-                    ClientSession newSession = new ClientSession(client, _settings);
-                    newSession.OnLog += Log;
-                    newSession.OnStats += (f, k) => { Action<int, int> h = OnStats; if (h != null) h(f, k); };
-                    newSession.OnSessionInfo += (c, w, h) => { Action<string, int, int> eh = OnSessionInfo; if (eh != null) eh(c, w, h); };
-                    newSession.OnDisconnected += () =>
-                    {
-                        lock (_sessionLock)
-                        {
-                            if (_session == newSession) _session = null;
-                        }
-                        InputInjector.ReleaseAll();
-                        SetState("listening");
-                    };
-                    lock (_sessionLock)
-                    {
-                        if (_session != null && _session.Connected) _session.Close(); // 单客户端：踢掉旧连接
-                        _session = newSession;
-                    }
-                    SetState("connected");
-                    newSession.Start();
+                    RegisterSession(client.Client, null);
                 }
                 catch (SocketException) { }
                 catch (ObjectDisposedException) { break; }
                 catch (Exception ex) { Log("Accept 异常: " + ex.Message); }
             }
+        }
+
+        /// <summary>
+        /// 有线模式后台看护：通过 Apple usbmux 直接探测 USB 上的 iPhone/iPad，
+        /// 并连接接收端 App 监听的本地 8901 端口，实现插线+信任即投屏，无需 USB 网络共享或输入 IP。
+        /// </summary>
+        private void UsbMuxWatchLoop()
+        {
+            string lastError = "";
+            DateTime lastLog = DateTime.MinValue;
+            while (_running)
+            {
+                try
+                {
+                    if (_settings.ConnectMode == ConnectionMode.WiredDirect && !IsConnected)
+                    {
+                        List<UsbMuxClient.UsbDevice> devs = UsbMuxClient.ListDevices();
+                        if (devs.Count == 0)
+                        {
+                            if ((DateTime.UtcNow - lastLog).TotalSeconds > 10)
+                            {
+                                lastLog = DateTime.UtcNow;
+                                Log("USB 直连：等待设备用数据线连接并点「信任此电脑」" +
+                                    (UsbMuxClient.IsServiceAvailable() ? "" : "（Apple Mobile Device Service 未运行）"));
+                            }
+                        }
+                        else
+                        {
+                            UsbMuxClient.UsbDevice dev = devs[0];
+                            byte[] extra;
+                            string err;
+                            Socket sock = UsbMuxClient.Connect(dev.DeviceId, UsbMuxClient.IosUsbPort, out extra, out err);
+                            if (sock != null)
+                            {
+                                Log("USB 直连已建立: " + (dev.SerialNumber ?? ("DeviceID=" + dev.DeviceId)));
+                                RegisterSession(sock, extra);
+                            }
+                            else if (err != lastError && (DateTime.UtcNow - lastLog).TotalSeconds > 4)
+                            {
+                                lastError = err;
+                                lastLog = DateTime.UtcNow;
+                                Log("USB 直连等待接收端: " + err);
+                            }
+                        }
+                    }
+                    else lastError = "";
+                }
+                catch (Exception ex)
+                {
+                    if ((DateTime.UtcNow - lastLog).TotalSeconds > 10)
+                    {
+                        lastLog = DateTime.UtcNow;
+                        Log("USB 直连探测异常: " + ex.Message);
+                    }
+                }
+                Thread.Sleep(1200);
+            }
+        }
+
+        private void RegisterSession(Socket socket, byte[] initialData)
+        {
+            ClientSession newSession = new ClientSession(socket, _settings, initialData);
+            newSession.OnLog += Log;
+            newSession.OnStats += (f, k) => { Action<int, int> h = OnStats; if (h != null) h(f, k); };
+            newSession.OnSessionInfo += (c, w, h) => { Action<string, int, int> eh = OnSessionInfo; if (eh != null) eh(c, w, h); };
+            newSession.OnDisconnected += () =>
+            {
+                lock (_sessionLock)
+                {
+                    if (_session == newSession) _session = null;
+                }
+                InputInjector.ReleaseAll();
+                SetState("listening");
+            };
+            lock (_sessionLock)
+            {
+                if (_session != null && _session.Connected) _session.Close(); // 单客户端：踢掉旧连接
+                _session = newSession;
+            }
+            SetState("connected");
+            newSession.Start();
         }
 
         private void SetState(string s)
@@ -129,8 +194,10 @@ namespace iDisplaySender
         // ---------------- 单个客户端会话 ----------------
         private class ClientSession : IDisposable
         {
-            private readonly TcpClient _client;
+            private readonly Socket _socket;
             private readonly NetworkStream _stream;
+            private byte[] _preBuffer;
+            private int _preOffset;
             private readonly AppSettings _settings;
             private volatile bool _running;
             private Thread _readThread, _writeThread, _heartbeatThread;
@@ -165,11 +232,13 @@ namespace iDisplaySender
             public event Action OnDisconnected;
             public bool Connected { get { return _running; } }
 
-            public ClientSession(TcpClient client, AppSettings settings)
+            public ClientSession(Socket socket, AppSettings settings, byte[] initialData)
             {
-                _client = client;
-                _client.NoDelay = true; // TCP_NODELAY 降延迟
-                _stream = client.GetStream();
+                _socket = socket;
+                try { _socket.NoDelay = true; } catch { } // TCP_NODELAY 降延迟
+                _stream = new NetworkStream(socket, true);
+                _preBuffer = initialData;
+                _preOffset = 0;
                 _settings = settings;
                 _allowInput = settings.AllowInput;
                 _activeQuality = settings.MjpegQuality;
@@ -239,6 +308,14 @@ namespace iDisplaySender
             private bool ReadExact(byte[] buf, int offset, int count)
             {
                 int read = 0;
+                if (_preBuffer != null && _preOffset < _preBuffer.Length)
+                {
+                    int avail = Math.Min(count, _preBuffer.Length - _preOffset);
+                    Buffer.BlockCopy(_preBuffer, _preOffset, buf, offset, avail);
+                    _preOffset += avail;
+                    read += avail;
+                    if (_preOffset >= _preBuffer.Length) { _preBuffer = null; _preOffset = 0; }
+                }
                 while (read < count && _running)
                 {
                     int n = _stream.Read(buf, offset + read, count - read);
@@ -826,7 +903,7 @@ namespace iDisplaySender
                 }
                 if (_audio != null) { try { _audio.Dispose(); } catch { } _audio = null; }
                 try { _stream.Close(); } catch { }
-                try { _client.Close(); } catch { }
+                try { _socket.Close(); } catch { }
             }
 
             public void Dispose() { Close(); }

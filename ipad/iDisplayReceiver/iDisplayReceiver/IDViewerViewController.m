@@ -13,6 +13,7 @@
 
 @interface IDViewerViewController () <IDStreamClientDelegate, IDH264DecoderDelegate, UIGestureRecognizerDelegate> {
     IDHost *_host;
+    int _usbSocket;
     IDStreamClient *_client;
     IDH264Decoder *_decoder;
     IDVideoView *_videoView;
@@ -33,9 +34,14 @@
 @implementation IDViewerViewController
 
 - (instancetype)initWithHost:(IDHost *)host {
+    return [self initWithHost:host usbSocket:-1];
+}
+
+- (instancetype)initWithHost:(IDHost *)host usbSocket:(int)fd {
     self = [super init];
     if (self) {
         _host = host;
+        _usbSocket = fd;
         _controlEnabled = YES;
     }
     return self;
@@ -119,7 +125,12 @@
 
     NSString *deviceName = [[UIDevice currentDevice] name] ?: @"iPad";
     NSString *os = [NSString stringWithFormat:@"%@", [UIDevice currentDevice].systemVersion];
-    [_client connectToHost:_host.ip port:_host.tcpPort deviceName:deviceName os:os];
+    if (_usbSocket >= 0) {
+        [_client startWithConnectedSocket:_usbSocket deviceName:deviceName os:os transport:@"wired"];
+        _usbSocket = -1;
+    } else {
+        [_client connectToHost:_host.ip port:_host.tcpPort deviceName:deviceName os:os];
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {

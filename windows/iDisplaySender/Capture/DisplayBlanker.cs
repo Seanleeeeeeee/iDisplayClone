@@ -27,7 +27,7 @@ namespace iDisplaySender
         private const uint LLKHF_LOWER_IL_INJECTED = 0x00000020;
         private const uint WM_QUIT = 0x0012;
         private const int HoldSeconds = 30;
-        private const int HardwareWakeDelayMs = 350; // 硬件输入延迟确认，避免接收端侧键鼠造成亮灭闪屏
+        private const int HardwareWakeDelayMs = 700; // 硬件输入延迟确认，避免接收端侧键鼠造成亮灭闪屏
 
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT { public int x; public int y; }
@@ -100,7 +100,8 @@ namespace iDisplaySender
         private DateTime _holdUntil = DateTime.MinValue;
         private DateTime _pendingWakeAt = DateTime.MinValue;
         private bool _pendingWake;
-        private DateTime _confirmOffAt = DateTime.MinValue; // 熄屏后短暂补发一次，防止个别窗口漏收
+        private DateTime _confirmOffAt = DateTime.MinValue; // 熄屏后短暂补发，防止个别窗口漏收
+        private int _confirmOffCount;
         private Thread _watchThread;
 
         public bool Active { get { lock (_sync) return _active; } }
@@ -117,9 +118,12 @@ namespace iDisplaySender
                 _pendingWakeAt = DateTime.MinValue;
                 _holdUntil = DateTime.MinValue;
                 EnsureHooks();
-                SetMonitorPower(false);
+                // Win10 对 SC_MONITORPOWER 广播有前台线程要求：必须在 WPF UI 线程执行，
+                // 否则后台网络线程发出的熄屏广播会被系统忽略（表现为「不能熄屏」）。
+                DispatchPower(false);
                 _powerOff = true;
-                _confirmOffAt = DateTime.UtcNow.AddMilliseconds(250);
+                _confirmOffCount = 0;
+                _confirmOffAt = DateTime.UtcNow.AddMilliseconds(300);
                 if (_watchThread == null || !_watchThread.IsAlive)
                 {
                     _watchThread = new Thread(WatchLoop) { IsBackground = true, Name = "DisplayBlankWatch" };
@@ -137,7 +141,7 @@ namespace iDisplaySender
                 _pendingWake = false; // 接收端活动优先：取消任何尚未生效的硬件唤醒
                 if (_powerOff) return; // 已在熄屏状态，不重复发 SC_MONITORPOWER，避免亮灭闪屏
                 if (DateTime.UtcNow < _holdUntil) return; // 本机硬件刚唤醒的保持期内尊重本机操作
-                SetMonitorPower(false);
+                DispatchPower(false);
                 _powerOff = true;
             }
         }
@@ -177,21 +181,26 @@ namespace iDisplaySender
                         if (DateTime.UtcNow >= _pendingWakeAt)
                         {
                             _pendingWake = false;
-                            if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
+                            if (_powerOff) { DispatchPower(true); _powerOff = false; }
                             _holdUntil = DateTime.UtcNow.AddSeconds(HoldSeconds);
                         }
                     }
                     else if (_powerOff && _confirmOffAt != DateTime.MinValue &&
                              DateTime.UtcNow >= _confirmOffAt)
                     {
-                        _confirmOffAt = DateTime.MinValue;
-                        SetMonitorPower(false); // 幂等补发，确保物理屏真实断电
+                        _confirmOffCount++;
+                        DispatchPower(false); // 幂等补发，确保物理屏真实断电
+                        if (_confirmOffCount < 2)
+                            _confirmOffAt = DateTime.UtcNow.AddMilliseconds(600);
+                        else
+                            _confirmOffAt = DateTime.MinValue;
                     }
                     else if (!_powerOff && DateTime.UtcNow >= _holdUntil)
                     {
-                        SetMonitorPower(false);
+                        DispatchPower(false);
                         _powerOff = true;
-                        _confirmOffAt = DateTime.UtcNow.AddMilliseconds(250);
+                        _confirmOffCount = 0;
+                        _confirmOffAt = DateTime.UtcNow.AddMilliseconds(300);
                     }
                 }
             }
@@ -203,7 +212,7 @@ namespace iDisplaySender
             {
                 if (!_active) return;
                 _active = false;
-                if (_powerOff) { SetMonitorPower(true); _powerOff = false; }
+                if (_powerOff) { DispatchPower(true); _powerOff = false; }
                 _pendingWake = false;
                 _holdUntil = DateTime.MinValue;
                 if (_current == this) _current = null;
@@ -293,9 +302,25 @@ namespace iDisplaySender
                 IntPtr msgResult;
                 SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SYSCOMMAND,
                                    new IntPtr((int)SC_MONITORPOWER), state,
-                                   SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 1000, out msgResult);
+                                   SMTO_ABORTIFHUNG, 300, out msgResult);
             }
             catch { }
+        }
+
+        /// <summary>在 WPF UI 线程执行电源广播；无 UI 线程时降级为直接广播。</summary>
+        private static void DispatchPower(bool on)
+        {
+            try
+            {
+                System.Windows.Application app = System.Windows.Application.Current;
+                if (app != null && app.Dispatcher != null && !app.Dispatcher.CheckAccess())
+                {
+                    bool done = app.Dispatcher.BeginInvoke(new Action(delegate() { SetMonitorPower(on); })) != null;
+                    if (done) return;
+                }
+            }
+            catch { }
+            SetMonitorPower(on);
         }
     }
 }

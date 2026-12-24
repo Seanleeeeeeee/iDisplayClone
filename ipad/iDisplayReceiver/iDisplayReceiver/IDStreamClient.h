@@ -36,6 +36,8 @@
 @property (nonatomic, readonly) NSString *notice;      // 服务端提示（如扩展桌面未就绪）
 
 - (void)connectToHost:(NSString *)ip port:(int)port deviceName:(NSString *)name os:(NSString *)os;
+/// 使用已建立的 USB（usbmux）socket 直接开始会话，无需再通过 IP 连接
+- (void)startWithConnectedSocket:(int)fd deviceName:(NSString *)name os:(NSString *)os transport:(NSString *)transport;
 - (void)disconnect;
 
 /// 发送控制消息（触摸/心跳/pong 等内部也走这里）

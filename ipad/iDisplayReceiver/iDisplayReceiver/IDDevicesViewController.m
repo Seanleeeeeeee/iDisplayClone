@@ -6,15 +6,18 @@
 #import "IDDevicesViewController.h"
 #import "IDViewerViewController.h"
 #import "IDProtocol.h"
+#import "IDUsbListener.h"
 #import <QuartzCore/QuartzCore.h>
+#import <unistd.h>
 
 typedef NS_ENUM(NSInteger, IDConnMode) {
     IDConnModeWireless = 0,
     IDConnModeWired = 1
 };
 
-@interface IDDevicesViewController () {
+@interface IDDevicesViewController () <IDUsbListenerDelegate> {
     IDDiscovery *_discovery;
+    IDUsbListener *_usbListener;
     NSMutableArray *_hosts;
     UIAlertView *_manualAlert;
     IDConnMode _connMode;
@@ -29,6 +32,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     self = [super initWithStyle:style];
     if (self) {
         _discovery = [[IDDiscovery alloc] init];
+        _usbListener = [[IDUsbListener alloc] init];
+        _usbListener.delegate = self;
         _hosts = [NSMutableArray array];
         _connMode = IDConnModeWireless;
     }
@@ -92,9 +97,15 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     _discovery.delegate = self;
     _discovery.broadcastMode = @"wireless";
     [_discovery start];
+    // USB 直连监听：Windows 通过 Apple usbmux 转发到本地 8901 端口，
+    // 插上数据线并信任后即可自动投屏，不依赖 USB 网络共享或 IP。
+    [_usbListener startOnPort:8901];
 }
 
-- (void)dealloc { [_discovery stop]; }
+- (void)dealloc {
+    [_discovery stop];
+    [_usbListener stop];
+}
 
 #pragma mark - 连接模式
 
@@ -113,8 +124,26 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     if (_connMode == IDConnModeWireless) {
         _headerLabel.text = @"无线连接：同一网络自动发现电脑；不同网络可点右上角输入电脑 IP。";
     } else {
-        _headerLabel.text = @"有线连接：USB 数据线连接并信任此电脑后自动识别，仅显示 USB 链路设备。";
+        _headerLabel.text = @"有线连接：USB 数据线连接并信任此电脑后自动直连投屏，无需输入 IP。";
     }
+}
+
+#pragma mark - USB 直连（usbmux）
+
+- (void)usbListenerDidAcceptSocket:(int)fd {
+    if (self.navigationController.topViewController != self) {
+        close(fd);
+        return;
+    }
+    IDHost *host = [[IDHost alloc] init];
+    host.name = @"USB 直连";
+    host.ip = @"USB";
+    host.tcpPort = 8901;
+    host.source = @"usb";
+    host.transport = @"wired";
+    host.hostDesc = @"数据线直连";
+    IDViewerViewController *viewer = [[IDViewerViewController alloc] initWithHost:host usbSocket:fd];
+    [self.navigationController pushViewController:viewer animated:YES];
 }
 
 #pragma mark - 发现回调
@@ -213,8 +242,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 - (void)manualConnect:(id)sender {
     NSString *title = @"手动连接";
     NSString *msg = (_connMode == IDConnModeWireless)
-        ? @"与电脑不在同一网络时，输入电脑的 IP 地址"
-        : @"备用：自动识别失败时输入电脑的 IP 地址";
+        ? @"输入电脑的 IP 与端口（默认 8900）。跨网段时两端需可互相路由，且电脑防火墙已放行 TCP 8900。"
+        : @"备用：自动识别失败时输入电脑的 IP 与端口（默认 8900）。";
 
     if ([UIAlertController class]) {
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
@@ -244,10 +273,24 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     }
 }
 
-- (void)addHostWithIP:(NSString *)ip port:(int)port {
+- (IDHost *)addHostWithIP:(NSString *)ip port:(int)port {
+    ip = [ip stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (ip.length == 0) {
+        [self showAlert:@"提示" message:@"请输入电脑的 IP 地址"];
+        return nil;
+    }
     NSString *name = (_connMode == IDConnModeWireless) ? @"手动主机" : @"有线主机";
     NSString *source = (_connMode == IDConnModeWireless) ? @"manual" : @"usb";
     [_discovery addManualHostWithIP:ip port:port name:name source:source];
+    IDHost *host = [[IDHost alloc] init];
+    host.name = name;
+    host.ip = ip;
+    host.tcpPort = port > 0 ? port : ID_TCP_PORT;
+    host.source = source;
+    host.hostDesc = @"手动输入";
+    // 输入 IP 后直接开始连接，不必再点列表项
+    [self openViewerWithHost:host];
+    return host;
 }
 
 - (void)alertView:(UIAlertView *)alertView clickedButtonAtIndex:(NSInteger)buttonIndex {
