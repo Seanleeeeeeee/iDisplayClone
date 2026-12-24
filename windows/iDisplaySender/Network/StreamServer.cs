@@ -123,7 +123,8 @@ namespace iDisplaySender
                     string ep = "";
                     try { ep = client.Client.RemoteEndPoint.ToString(); } catch { }
                     Log("接受到无线连接 " + ep);
-                    _suppressAutoConnect = false;
+                    // 已有无线会话时暂停 USB 自动连接，避免 usbmux 抢占并踢掉手动 IP 连接
+                    _suppressAutoConnect = true;
                     RegisterSession(client.Client, null, "wireless", ep);
                 }
                 catch (SocketException) { }
@@ -184,7 +185,9 @@ namespace iDisplaySender
                             FireUsbDevice(serial, dev.DeviceId, true);
                         }
 
-                        bool allowed = !IsConnected && !_suppressAutoConnect && _settings.AutoReconnect &&
+                        // 即使未勾选「自动重连」，也建立 usbmux 控制通道发送 host_info，
+                        // 让 iPad 有线列表能自动显示电脑并支持点击连接；是否自动开投屏由 host_info.auto 决定。
+                        bool allowed = !IsConnected && !_suppressAutoConnect &&
                                        DateTime.UtcNow >= _usbNextTryAt;
                         if (allowed)
                         {
@@ -196,7 +199,23 @@ namespace iDisplaySender
                                 _usbLastError = "";
                                 lastLog = DateTime.UtcNow;
                                 Log("USB 直连已建立: " + serial);
-                                RegisterSession(sock, extra, "usb", "USB 直连 · " + serial);
+                                ControlMessage hostInfo = new ControlMessage();
+                                hostInfo.Cmd = "host_info";
+                                hostInfo.T = Protocol.NowMs();
+                                hostInfo.Name = Environment.MachineName;
+                                hostInfo.Ip = LocalIpAddress();
+                                hostInfo.Port = _settings.TcpPort;
+                                hostInfo.Serial = serial;
+                                hostInfo.Auto = _settings.AutoReconnect;
+                                byte[] infoFrame = Protocol.BuildControlFrame(hostInfo, 0);
+                                if (extra != null && extra.Length > 0)
+                                {
+                                    byte[] merged = new byte[infoFrame.Length + extra.Length];
+                                    Buffer.BlockCopy(infoFrame, 0, merged, 0, infoFrame.Length);
+                                    Buffer.BlockCopy(extra, 0, merged, infoFrame.Length, extra.Length);
+                                    infoFrame = merged;
+                                }
+                                RegisterSession(sock, infoFrame, "usb", "USB 直连 · " + serial);
                             }
                             else
                             {
@@ -230,6 +249,11 @@ namespace iDisplaySender
             newSession.OnLog += Log;
             newSession.OnStats += (f, k) => { Action<int, int> h = OnStats; if (h != null) h(f, k); };
             newSession.OnSessionInfo += (c, w, h) => { Action<string, int, int> eh = OnSessionInfo; if (eh != null) eh(c, w, h); };
+            newSession.OnStreaming += () =>
+            {
+                FireTransport(transport, peerLabel);
+                SetState("connected");
+            };
             newSession.OnDisconnected += () =>
             {
                 lock (_sessionLock)
@@ -244,9 +268,28 @@ namespace iDisplaySender
                 if (_session != null && _session.Connected) _session.Close(); // 单客户端：踢掉旧连接
                 _session = newSession;
             }
-            FireTransport(transport, peerLabel);
-            SetState("connected");
             newSession.Start();
+        }
+
+        private static string LocalIpAddress()
+        {
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface ni in
+                         System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    foreach (System.Net.NetworkInformation.IPAddressInformation u in
+                             ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (u.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                            return u.Address.ToString();
+                    }
+                }
+            }
+            catch { }
+            return "127.0.0.1";
         }
 
         private void SetState(string s)
@@ -312,6 +355,7 @@ namespace iDisplaySender
             public event Action<int, int> OnStats;
             public event Action<string, int, int> OnSessionInfo;
             public event Action OnDisconnected;
+            public event Action OnStreaming; // 收到 hello、真正开始推流时触发
             public bool Connected { get { return _running; } }
 
             public ClientSession(Socket socket, AppSettings settings, byte[] initialData,
@@ -496,6 +540,8 @@ namespace iDisplaySender
                     }
 
                     SendControl(ack);
+                    Action streaming = OnStreaming;
+                    if (streaming != null) streaming();
                     Action<string, int, int> si = OnSessionInfo;
                     if (si != null) si(ack.Codec, _width, _height);
                     Log("握手完成: " + ack.Codec + " " + _width + "x" + _height + " @" + _fps +

@@ -61,6 +61,7 @@ namespace iDisplaySender
                 if (!EnumDisplayDevices(deviceName, 0, ref dd, 0)) return false;
                 string id = dd.DeviceID ?? "";
                 return id.IndexOf("MTTVDD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       id.IndexOf(@"ROOT\PARSEC", StringComparison.OrdinalIgnoreCase) >= 0 ||
                        id.IndexOf(@"ROOT\DISPLAY", StringComparison.OrdinalIgnoreCase) >= 0;
             }
             catch { return false; }
@@ -151,8 +152,10 @@ namespace iDisplaySender
             {
                 try
                 {
+                    string rule = "iDisplayClone TCP " + port;
+                    RunNetsh("advfirewall firewall delete rule name=\"" + rule + "\"");
                     ProcessStartInfo psi = new ProcessStartInfo("netsh.exe",
-                        "advfirewall firewall add rule name=\"iDisplayClone TCP " + port +
+                        "advfirewall firewall add rule name=\"" + rule +
                         "\" dir=in action=allow protocol=TCP localport=" + port);
                     psi.UseShellExecute = false;
                     psi.CreateNoWindow = true;
@@ -168,6 +171,26 @@ namespace iDisplaySender
                 }
                 catch { }
             });
+        }
+
+        private static void RunNetsh(string args)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("netsh.exe", args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return;
+                    p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEnd();
+                    p.WaitForExit(5000);
+                }
+            }
+            catch { }
         }
 
         private static bool IsElevated()
@@ -196,20 +219,36 @@ namespace iDisplaySender
                 throw new InvalidOperationException("创建虚拟显示设备需要 64 位进程（32 位进程会返回 ERROR_IN_WOW64），请以 64 位方式启动 iDisplaySender.exe");
             try
             {
-                // 允许跨网段手动 IP 直连 TCP 端口（Win10 防火墙默认阻止入站）
+                // 允许跨网段手动 IP 直连 TCP 端口（Win10 防火墙默认阻止入站）；先删旧规则避免重复堆积
                 int tcpPort = AppSettings.Load().TcpPort;
-                RunProcess("netsh.exe", "advfirewall firewall add rule name=\"iDisplayClone TCP " + tcpPort +
+                string fwRule = "iDisplayClone TCP " + tcpPort;
+                RunNetsh("advfirewall firewall delete rule name=\"" + fwRule + "\"");
+                RunProcess("netsh.exe", "advfirewall firewall add rule name=\"" + fwRule +
                            "\" dir=in action=allow protocol=TCP localport=" + tcpPort, 10000);
                 log("已放行 TCP " + tcpPort + " 入站（跨网手动 IP 连接所需）");
-
-                string inf = LocateDriverDir();
-                if (string.IsNullOrEmpty(inf) || !File.Exists(Path.Combine(inf, "MttVDD.inf")))
-                    throw new FileNotFoundException("未找到虚拟显示驱动文件 MttVDD.inf");
 
                 string pf64 = Environment.GetEnvironmentVariable("ProgramW6432");
                 if (string.IsNullOrEmpty(pf64)) pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
                 string dst = Path.Combine(pf64, "iDisplayClone", "VirtualDisplay");
                 if (!Directory.Exists(dst)) Directory.CreateDirectory(dst);
+
+                // 首选 WHQL 签名的 Parsec VDD 0.41（UMDF 2.15 + IddCx 1.2，Win10 全版本兼容，
+                // 由 IOCTL 主动插屏并保活）；失败时再尝试 0.45，最后回退 MttVDD
+                string parsecResult = TryParsecVdd(dst, log, clientW, clientH, "parsec041", "Parsec041");
+                if (string.IsNullOrEmpty(parsecResult))
+                    parsecResult = TryParsecVdd(dst, log, clientW, clientH, "parsec", "Parsec045");
+                if (!string.IsNullOrEmpty(parsecResult))
+                {
+                    _lastStatus = parsecResult;
+                    try { File.WriteAllText(StatusFile, parsecResult, Encoding.UTF8); } catch { }
+                    return;
+                }
+                log("Parsec VDD 未就绪，回退 MttVDD 流程...");
+
+                string inf = LocateDriverDir();
+                if (string.IsNullOrEmpty(inf) || !File.Exists(Path.Combine(inf, "MttVDD.inf")))
+                    throw new FileNotFoundException("未找到虚拟显示驱动文件 MttVDD.inf");
+
                 foreach (string f in Directory.GetFiles(inf))
                 {
                     try { File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true); } catch { }
@@ -329,6 +368,72 @@ namespace iDisplaySender
             }
             _lastStatus = result;
             try { File.WriteAllText(StatusFile, result, Encoding.UTF8); } catch { }
+        }
+
+        /// <summary>尝试用 Parsec VDD 创建真实 Windows 扩展桌面；成功返回 OK 状态串，否则 null。</summary>
+        private static string TryParsecVdd(string dst, Action<string> log, int clientW, int clientH,
+                                           string assetDir, string installedDir)
+        {
+            string src = LocateParsecDriverDir(assetDir);
+            if (string.IsNullOrEmpty(src)) return null;
+            try
+            {
+                string dir = Path.Combine(dst, installedDir);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                foreach (string f in Directory.GetFiles(src))
+                {
+                    try { File.Copy(f, Path.Combine(dir, Path.GetFileName(f)), true); } catch { }
+                }
+                log("Parsec VDD 驱动目录: " + dir);
+                if (!ParsecVddClient.InstallAndActivate(dir, log, clientW, clientH)) return null;
+                for (int i = 0; i < 40; i++)
+                {
+                    if (FindTargetScreen() != null) break;
+                    Thread.Sleep(250);
+                }
+                Screen s = FindTargetScreen();
+                if (s == null)
+                {
+                    int dcHr = ActivateVirtualDisplay(clientW, clientH);
+                    log("Parsec VDD DisplayConfig 激活返回 " + dcHr);
+                    s = FindTargetScreen();
+                }
+                if (s == null)
+                {
+                    int cfgHr = ConfigureExtendTopology(clientW, clientH);
+                    log("Parsec VDD 配置扩展桌面拓扑返回 " + cfgHr);
+                    s = FindTargetScreen();
+                }
+                if (s != null)
+                {
+                    string status = "OK|Parsec 虚拟扩展屏已就绪 " + s.Bounds.Width + "x" + s.Bounds.Height +
+                                    " @" + s.Bounds.X + "," + s.Bounds.Y;
+                    log(status);
+                    return status;
+                }
+                log("Parsec VDD 已插屏但 Windows 尚未枚举出副屏");
+            }
+            catch (Exception ex) { log("Parsec VDD 安装异常: " + ex.Message); }
+            return null;
+        }
+
+        private static string LocateParsecDriverDir(string assetDir)
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            for (int i = 0; i < 8 && dir != null; i++)
+            {
+                string[] candidates = new string[] {
+                    Path.Combine(dir, "VirtualDisplay", assetDir),
+                    Path.Combine(dir, "assets", "virtual-display", assetDir),
+                    Path.Combine(dir, "windows", "iDisplaySender", "bin", "Release", "VirtualDisplay", assetDir)
+                };
+                foreach (string c in candidates)
+                    if (File.Exists(Path.Combine(c, "mm.inf")) &&
+                        (File.Exists(Path.Combine(c, "devcon.exe")) || File.Exists(Path.Combine(c, "nefconw.exe"))))
+                        return c;
+                dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar));
+            }
+            return null;
         }
 
         /// <summary>把 vdd_settings.xml 写到驱动实际读取的目录，并按接收端屏幕比例补充分辨率。</summary>
@@ -662,7 +767,8 @@ namespace iDisplaySender
                 dd.cb = (uint)Marshal.SizeOf(typeof(DISPLAY_DEVICE));
                 if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
                 string id = dd.DeviceID ?? "";
-                if (id.IndexOf("MTTVDD", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (id.IndexOf("MTTVDD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    id.IndexOf(@"ROOT\PARSEC", StringComparison.OrdinalIgnoreCase) >= 0)
                     return dd.DeviceName;
             }
             return null;

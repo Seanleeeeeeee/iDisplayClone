@@ -29,6 +29,7 @@
     UILongPressGestureRecognizer *_longPress;
     CGFloat _lastScrollY;
     UILabel *_noticeLabel;     // 扩展桌面未就绪 / 跨网连接失败时显示明确说明，避免纯黑屏
+    BOOL _everConnected;       // 本次会话是否曾成功握手，用于区分「首次连接失败」与「连接后断开」
 }
 @end
 
@@ -273,6 +274,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 }
 
 - (void)streamClient:(id)client didConnectWithCodec:(NSString *)codec width:(int)w height:(int)h audio:(BOOL)audio {
+    _everConnected = YES;
     NSString *mode = _client.serverMode.length ? _client.serverMode : @"仅电脑屏幕";
     NSString *adaptive = _client.adaptive ? @" · 网络自适应" : @"";
     BOOL secondOnly = [mode isEqualToString:@"仅第二屏幕投屏"];
@@ -314,10 +316,21 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 }
 
 - (void)streamClientDidDisconnect:(id)client reason:(NSString *)reason {
-    [self updateStatus:[NSString stringWithFormat:@"连接断开: %@（自动重连中）", reason ?: @""]];
+    BOOL hadConnected = _everConnected;
+    _everConnected = NO;
+    int port = _host.tcpPort > 0 ? _host.tcpPort : ID_TCP_PORT;
     if (_host != nil && _host.ip.length > 0 && ![_host.ip isEqualToString:@"USB"]) {
-        [self showNotice:[NSString stringWithFormat:@"无法连接电脑 %@:%d\n请确认两端网络可互相路由，且电脑防火墙已放行 TCP 8900",
-                          _host.ip, _host.tcpPort]];
+        if (hadConnected) {
+            [self updateStatus:[NSString stringWithFormat:@"连接断开: %@（自动重连中）", reason ?: @""]];
+            [self showNotice:[NSString stringWithFormat:@"与电脑 %@ 的连接已中断（自动重连中）\n若持续失败，请确认两端网络可互相路由且防火墙已放行 TCP %d",
+                              _host.ip, port]];
+        } else {
+            [self updateStatus:[NSString stringWithFormat:@"无法连接 %@:%d（重试中）", _host.ip, port]];
+            [self showNotice:[NSString stringWithFormat:@"无法连接电脑 %@:%d\n请确认电脑已启动发射端、两端网络可互相路由，且电脑防火墙已放行 TCP %d",
+                              _host.ip, port, port]];
+        }
+    } else {
+        [self updateStatus:[NSString stringWithFormat:@"连接断开: %@（自动重连中）", reason ?: @""]];
     }
     [self updateInfo:@"-- x --  ·  编码: --"];
     _infoBase = nil;

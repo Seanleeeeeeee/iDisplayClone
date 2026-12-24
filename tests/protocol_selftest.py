@@ -85,6 +85,18 @@ def main():
     assert jpeg[:2] == b'\xff\xd8' and jpeg[-2:] == b'\xff\xd9'
     print('[OK] MJPEG JPEG SOI/EOI 标记'); ok += 1
 
+    # 8) USB usbmux 控制帧 host_info（iPad 有线列表自动发现电脑并点击连接）
+    host_info = {'cmd': 'host_info', 't': 1710000000000, 'name': 'MACBOOK-PRO',
+                 'ip': '192.168.0.106', 'port': 8900,
+                 'serial': '18c852a1c9feee774014f0af4913682362e2253b', 'auto': False}
+    hp = json.dumps(host_info, separators=(',', ':')).encode()
+    hf = build_header(1, 0x10, 0, 1710000000000, 0, len(hp)) + hp
+    hh = parse_header(hf)
+    hb = json.loads(hf[HDR:HDR + hh['plen']])
+    assert hb['cmd'] == 'host_info' and hb['auto'] is False and hb['port'] == 8900
+    assert hb['ip'] == '192.168.0.106' and hb['serial'].startswith('18c852a1')
+    print('[OK] USB host_info 控制帧（有线设备列表/点击连接）'); ok += 1
+
     print(f'\n全部 {ok} 项协议自检通过。')
     return 0
 

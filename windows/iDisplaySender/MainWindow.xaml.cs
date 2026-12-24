@@ -436,7 +436,8 @@ namespace iDisplaySender
             }
             if (wired)
             {
-                HintText.Text = "有线连接：USB 数据线连接并信任此电脑\n在 iPad 选「有线连接」即自动投屏，无需输入 IP 或 USB 网络共享";
+                HintText.Text = "有线连接：USB 数据线连接并信任此电脑\niPad「有线连接」列表自动显示本电脑并点击连接" +
+                                (_settings.AutoReconnect ? "（已开启自动重连，插线即投屏）" : "（自动重连已关闭，需点击设备）");
             }
             else
             {
@@ -452,8 +453,27 @@ namespace iDisplaySender
             List<string> list = new List<string>();
             try
             {
+                // 优先列出已启用、非回环的真实网卡 IPv4（WLAN / 以太网优先于虚拟网卡）
+                foreach (System.Net.NetworkInformation.NetworkInterface ni in
+                         System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    foreach (System.Net.NetworkInformation.IPAddressInformation ip in
+                             ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ip.Address.AddressFamily == AddressFamily.InterNetwork &&
+                            !list.Contains(ip.Address.ToString()))
+                            list.Add(ip.Address.ToString());
+                    }
+                }
+            }
+            catch { }
+            try
+            {
                 foreach (IPAddress a in Dns.GetHostAddresses(Dns.GetHostName()))
-                    if (a.AddressFamily == AddressFamily.InterNetwork) list.Add(a.ToString());
+                    if (a.AddressFamily == AddressFamily.InterNetwork && !list.Contains(a.ToString()))
+                        list.Add(a.ToString());
             }
             catch { }
             if (list.Count == 0) list.Add("127.0.0.1");
@@ -477,8 +497,9 @@ namespace iDisplaySender
                 ConnectButton.Content = "取消等待";
                 ConnectButton.Background = Application.Current.Resources["ButtonBrush"] as Brush;
                 ConnectButton.Foreground = Application.Current.Resources["TextBrush"] as Brush;
+                string ip = !string.IsNullOrEmpty(_settings.BindIp) ? _settings.BindIp : LocalIpAddresses()[0];
                 OnLog("等待设备连接本机 TCP 端口 " + _settings.TcpPort +
-                      "；请在 iPhone/iPad 接收端选择本机（IP: " + (_settings.BindIp ?? LocalIpAddresses()[0]) + "）");
+                      "；请在 iPhone/iPad 接收端选择本机（IP: " + ip + "）");
             }
         }
 

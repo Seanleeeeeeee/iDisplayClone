@@ -9,11 +9,25 @@
 #import "IDUsbListener.h"
 #import <QuartzCore/QuartzCore.h>
 #import <unistd.h>
+#import <sys/socket.h>
+#import <sys/select.h>
+#import <errno.h>
+#import <string.h>
 
 typedef NS_ENUM(NSInteger, IDConnMode) {
     IDConnModeWireless = 0,
     IDConnModeWired = 1
 };
+
+/// 已通过 usbmux 建立但尚未开始投屏的电脑连接（供有线列表点击连接时使用）
+@interface IDUsbPending : NSObject
+@property (nonatomic, assign) int fd;
+@property (nonatomic, strong) IDHost *host;
+@property (nonatomic, assign) BOOL consumed;
+@end
+
+@implementation IDUsbPending
+@end
 
 @interface IDDevicesViewController () <IDUsbListenerDelegate> {
     IDDiscovery *_discovery;
@@ -23,6 +37,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     IDConnMode _connMode;
     UISegmentedControl *_modeSwitch;
     UILabel *_headerLabel;
+    NSMutableDictionary *_usbPending;
+    NSLock *_usbLock;
 }
 @end
 
@@ -35,6 +51,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
         _usbListener = [[IDUsbListener alloc] init];
         _usbListener.delegate = self;
         _hosts = [NSMutableArray array];
+        _usbPending = [NSMutableDictionary dictionary];
+        _usbLock = [[NSLock alloc] init];
         _connMode = IDConnModeWireless;
     }
     return self;
@@ -115,6 +133,15 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     [_discovery sendPeerBeacon];
     [_hosts removeAllObjects];
     [_discovery clearHosts];
+    // 切回有线模式时恢复仍存活的待点击 USB 电脑
+    if (_connMode == IDConnModeWired) {
+        [_usbLock lock];
+        for (NSString *key in _usbPending) {
+            IDUsbPending *p = [_usbPending objectForKey:key];
+            if (!p.consumed && p.host) [_hosts addObject:p.host];
+        }
+        [_usbLock unlock];
+    }
     [self.tableView reloadData];
     [self updateHeaderText];
     self.navigationItem.rightBarButtonItem.title = @"输入 IP";
@@ -124,7 +151,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     if (_connMode == IDConnModeWireless) {
         _headerLabel.text = @"无线连接：同一网络自动发现电脑；不同网络可点右上角输入电脑 IP。";
     } else {
-        _headerLabel.text = @"有线连接：USB 数据线连接并信任此电脑后自动直连投屏，无需输入 IP。";
+        _headerLabel.text = @"有线连接：USB 数据线连接并信任此电脑后，下方自动显示电脑，点击即可投屏；勾选自动重连可免点击。";
     }
 }
 
@@ -135,13 +162,144 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
         close(fd);
         return;
     }
-    IDHost *host = [[IDHost alloc] init];
-    host.name = @"USB 直连";
-    host.ip = @"USB";
-    host.tcpPort = 8901;
-    host.source = @"usb";
+    [self performSelectorInBackground:@selector(handleUsbSocket:) withObject:[NSNumber numberWithInt:fd]];
+}
+
+/// 读取 Windows 发来的首帧 host_info（带电脑名/IP/自动投屏标志），再决定自动投屏或登记到有线列表
+- (NSDictionary *)readFirstHostInfo:(int)fd timeoutSec:(double)sec {
+    NSMutableData *buf = [NSMutableData data];
+    uint8_t tmp[2048];
+    double deadline = [[NSDate date] timeIntervalSince1970] + sec;
+    while ([[NSDate date] timeIntervalSince1970] < deadline) {
+        fd_set rset;
+        FD_ZERO(&rset);
+        FD_SET(fd, &rset);
+        struct timeval tv;
+        double left = deadline - [[NSDate date] timeIntervalSince1970];
+        if (left <= 0) break;
+        tv.tv_sec = (long)left;
+        tv.tv_usec = (long)((left - tv.tv_sec) * 1000000);
+        int rc = select(fd + 1, &rset, NULL, NULL, &tv);
+        if (rc <= 0) break;
+        ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) break;
+        [buf appendBytes:tmp length:(NSUInteger)n];
+        if (buf.length >= ID_FRAME_HEADER_SIZE) {
+            IDFrameHeader h;
+            if (!IDParseFrameHeader((const uint8_t *)buf.bytes, buf.length, &h)) break;
+            NSUInteger total = ID_FRAME_HEADER_SIZE + (NSUInteger)h.payloadLen;
+            if (h.payloadLen > 1024 * 1024 || buf.length < total) continue;
+            NSData *payload = [NSData dataWithBytes:(const uint8_t *)buf.bytes + ID_FRAME_HEADER_SIZE
+                                             length:(NSUInteger)h.payloadLen];
+            if (h.type == IDFrameTypeControl) {
+                NSDictionary *dict = [IDProtocol parseControl:payload];
+                if (dict && [[dict objectForKey:@"cmd"] isEqualToString:@"host_info"]) return dict;
+            }
+            break;
+        }
+    }
+    return nil;
+}
+
+- (void)handleUsbSocket:(NSNumber *)fdNum {
+    @autoreleasepool {
+        int fd = fdNum.intValue;
+        NSDictionary *info = [self readFirstHostInfo:fd timeoutSec:1.2];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.navigationController.topViewController != self) { close(fd); return; }
+            NSString *name = [info objectForKey:@"name"];
+            NSString *ip = [info objectForKey:@"ip"];
+            NSString *serial = [info objectForKey:@"serial"];
+            IDHost *host = [[IDHost alloc] init];
+            host.name = name.length ? name : @"USB 直连电脑";
+            host.ip = ip.length ? ip : @"USB";
+            host.tcpPort = [[info objectForKey:@"port"] intValue] ?: ID_TCP_PORT;
+            host.source = @"usb";
+            host.transport = @"wired";
+            host.usbReady = YES;
+            host.hostDesc = serial.length
+                ? [NSString stringWithFormat:@"USB 直连 · %@",
+                   [serial substringToIndex:MIN((NSUInteger)10, serial.length)]]
+                : @"USB 数据线直连";
+            BOOL autoStart = info ? [[info objectForKey:@"auto"] boolValue] : YES;
+            if (autoStart && _connMode == IDConnModeWired) {
+                [self openViewerWithHost:host usbSocket:fd];
+            } else {
+                IDUsbPending *pending = [[IDUsbPending alloc] init];
+                pending.fd = fd;
+                pending.host = host;
+                [_usbLock lock];
+                IDUsbPending *old = [_usbPending objectForKey:@"USB"];
+                if (old && !old.consumed) {
+                    old.consumed = YES;
+                    close(old.fd);
+                }
+                [_usbPending setObject:pending forKey:@"USB"];
+                [_usbLock unlock];
+                for (NSInteger i = (NSInteger)_hosts.count - 1; i >= 0; i--) {
+                    if ([[[_hosts objectAtIndex:i] source] isEqualToString:@"usb"]) [_hosts removeObjectAtIndex:i];
+                }
+                if (_connMode == IDConnModeWired) [_hosts addObject:host];
+                [self.tableView reloadData];
+                [self performSelectorInBackground:@selector(usbKeepAlive:) withObject:pending];
+            }
+        });
+    }
+}
+
+/// 待点击期间保持 usbmux 控制通道存活，回应 Windows 心跳 ping（避免 6 秒无 pong 被踢）
+- (void)usbKeepAlive:(IDUsbPending *)pending {
+    @autoreleasepool {
+        struct timeval rtv; rtv.tv_sec = 0; rtv.tv_usec = 400000;
+        setsockopt(pending.fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+        NSMutableData *buf = [NSMutableData data];
+        uint8_t tmp[2048];
+        while (!pending.consumed) {
+            ssize_t n = recv(pending.fd, tmp, sizeof(tmp), 0);
+            if (n <= 0) break;
+            [buf appendBytes:tmp length:(NSUInteger)n];
+            while (buf.length >= ID_FRAME_HEADER_SIZE) {
+                IDFrameHeader h;
+                if (!IDParseFrameHeader((const uint8_t *)buf.bytes, buf.length, &h)) { n = -1; break; }
+                NSUInteger total = ID_FRAME_HEADER_SIZE + (NSUInteger)h.payloadLen;
+                if (h.payloadLen > 1024 * 1024 || buf.length < total) break;
+                if (h.type == IDFrameTypeControl) {
+                    NSData *payload = [NSData dataWithBytes:(const uint8_t *)buf.bytes + ID_FRAME_HEADER_SIZE
+                                                     length:(NSUInteger)h.payloadLen];
+                    NSDictionary *dict = [IDProtocol parseControl:payload];
+                    NSString *cmd = [dict objectForKey:@"cmd"];
+                    if ([cmd isEqualToString:@"ping"]) {
+                        NSData *pong = [IDProtocol frameWithControl:@{ @"cmd": @"pong", @"t": @([IDProtocol nowMs]) }
+                                                           frameId:0];
+                        send(pending.fd, pong.bytes, pong.length, 0);
+                    } else if ([cmd isEqualToString:@"bye"]) {
+                        pending.consumed = YES;
+                    }
+                }
+                [buf replaceBytesInRange:NSMakeRange(0, total) withBytes:NULL length:0];
+            }
+            if (n <= 0) break;
+        }
+        if (!pending.consumed) {
+            close(pending.fd);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [_usbLock lock];
+                BOOL current = ([_usbPending objectForKey:@"USB"] == pending);
+                if (current) [_usbPending removeObjectForKey:@"USB"];
+                [_usbLock unlock];
+                if (current) {
+                    for (NSInteger i = (NSInteger)_hosts.count - 1; i >= 0; i--) {
+                        if ([[[_hosts objectAtIndex:i] source] isEqualToString:@"usb"]) [_hosts removeObjectAtIndex:i];
+                    }
+                    [self.tableView reloadData];
+                }
+            });
+        }
+    }
+}
+
+- (void)openViewerWithHost:(IDHost *)host usbSocket:(int)fd {
     host.transport = @"wired";
-    host.hostDesc = @"数据线直连";
     IDViewerViewController *viewer = [[IDViewerViewController alloc] initWithHost:host usbSocket:fd];
     [self.navigationController pushViewController:viewer animated:YES];
 }
@@ -234,6 +392,22 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.row < 0 || indexPath.row >= (NSInteger)_hosts.count) return;
     IDHost *host = _hosts[indexPath.row];
+    if ([host.source isEqualToString:@"usb"]) {
+        IDUsbPending *pending = nil;
+        [_usbLock lock];
+        pending = [_usbPending objectForKey:@"USB"];
+        if (pending && !pending.consumed && pending.host == host) {
+            pending.consumed = YES; // 移交 socket 给 IDStreamClient，保活线程不再关闭
+            [_usbPending removeObjectForKey:@"USB"];
+        } else {
+            pending = nil;
+        }
+        [_usbLock unlock];
+        if (pending && pending.fd >= 0) {
+            [self openViewerWithHost:host usbSocket:pending.fd];
+            return;
+        }
+    }
     [self openViewerWithHost:host];
 }
 
@@ -279,8 +453,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
         [self showAlert:@"提示" message:@"请输入电脑的 IP 地址"];
         return nil;
     }
-    NSString *name = (_connMode == IDConnModeWireless) ? @"手动主机" : @"有线主机";
-    NSString *source = (_connMode == IDConnModeWireless) ? @"manual" : @"usb";
+    NSString *name = (_connMode == IDConnModeWireless) ? @"手动主机" : @"手动 IP 主机";
+    NSString *source = @"manual"; // 手动 IP 一律走无线 TCP 8900 链路
     [_discovery addManualHostWithIP:ip port:port name:name source:source];
     IDHost *host = [[IDHost alloc] init];
     host.name = name;
@@ -305,8 +479,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
 - (void)openViewerWithHost:(IDHost *)host {
     // 手动输入 IP 一律走无线 TCP 链路，避免在「有线连接」页签下被误报为 USB 直连
-    host.transport = ([host.source isEqualToString:@"manual"] || _connMode == IDConnModeWireless)
-        ? @"wireless" : @"wired";
+    host.transport = [host.source isEqualToString:@"manual"] ? @"wireless"
+        : (_connMode == IDConnModeWireless ? @"wireless" : @"wired");
     IDViewerViewController *viewer = [[IDViewerViewController alloc] initWithHost:host];
     [self.navigationController pushViewController:viewer animated:YES];
 }

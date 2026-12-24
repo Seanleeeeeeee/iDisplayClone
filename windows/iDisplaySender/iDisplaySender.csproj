@@ -77,6 +77,7 @@
     <Compile Include="Network\DeviceDiscovery.cs" />
     <Compile Include="Network\StreamServer.cs" />
     <Compile Include="VirtualDisplayManager.cs" />
+    <Compile Include="ParsecVddClient.cs" />
     <Compile Include="UsbDeviceMonitor.cs" />
     <Compile Include="UsbMuxClient.cs" />
     <Compile Include="Input\InputInjector.cs" />
@@ -93,5 +94,13 @@
       <VddFiles Include="..\..\assets\virtual-display\driver\*" />
     </ItemGroup>
     <Copy SourceFiles="@(VddFiles)" DestinationFolder="$(OutDir)VirtualDisplay" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <ParsecVddFiles Include="..\..\assets\virtual-display\parsec\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ParsecVddFiles)" DestinationFolder="$(OutDir)VirtualDisplay\Parsec" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <Parsec041Files Include="..\..\assets\virtual-display\parsec041\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Parsec041Files)" DestinationFolder="$(OutDir)VirtualDisplay\Parsec041" SkipUnchangedFiles="true" />
   </Target>
 </Project>

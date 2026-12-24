@@ -93,6 +93,17 @@ namespace iDisplaySender
             }
         }
 
+        /// <summary>把控制消息封装成完整帧（24 字节帧头 + JSON）。</summary>
+        public static byte[] BuildControlFrame(ControlMessage msg, uint frameId)
+        {
+            byte[] json = SerializeControl(msg);
+            byte[] header = BuildHeader(TypeControl, 0, NowMs(), frameId, json.Length);
+            byte[] frame = new byte[header.Length + json.Length];
+            Buffer.BlockCopy(header, 0, frame, 0, header.Length);
+            Buffer.BlockCopy(json, 0, frame, header.Length, json.Length);
+            return frame;
+        }
+
         public static ControlMessage DeserializeControl(byte[] data, int offset, int len)
         {
             try
@@ -160,5 +171,10 @@ namespace iDisplaySender
         [DataMember(Name = "adaptive", EmitDefaultValue = false)] public bool? Adaptive;  // 是否自适应画质
         [DataMember(Name = "input", EmitDefaultValue = false)] public bool? Input;        // 是否允许触摸控制电脑
         [DataMember(Name = "transport", EmitDefaultValue = false)] public string Transport; // wired / wireless
+        [DataMember(Name = "name", EmitDefaultValue = false)] public string Name;       // host_info: 电脑名称
+        [DataMember(Name = "ip", EmitDefaultValue = false)] public string Ip;           // host_info: 电脑局域网 IP
+        [DataMember(Name = "port", EmitDefaultValue = false)] public int? Port;         // host_info: 电脑 TCP 端口
+        [DataMember(Name = "serial", EmitDefaultValue = false)] public string Serial;   // host_info: USB 设备序列号
+        [DataMember(Name = "auto", EmitDefaultValue = false)] public bool? Auto;        // host_info: Windows 是否允许自动投屏
     }
 }
