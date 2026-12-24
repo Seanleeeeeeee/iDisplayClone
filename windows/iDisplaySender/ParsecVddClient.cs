@@ -38,25 +38,33 @@ namespace iDisplaySender
                 return false;
             }
 
-            // 自定义分辨率写入 HKLM\SOFTWARE\Parsec\vdd（驱动支持最多 5 个预设）
+            // 驱动从 HKLM\SOFTWARE\Parsec\vdd\<0..4> 逐项读取预设分辨率（width/height/hz），
+            // 不是根键下直接放 width/height；写错层级会导致扩展屏退回默认 1920x1080。
             try
             {
-                using (RegistryKey key = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Parsec\vdd"))
+                int w = clientW > 128 ? clientW : 1280;
+                int h = clientH > 128 ? clientH : 960;
+                double aspect = (double)w / h;
+                int vw = aspect > 1.3 ? 1920 : 1600;
+                int vh = (int)Math.Round(vw / aspect / 2.0) * 2;
+                if (vh < 720) vh = 720;
+                if (vh > 1440) { vh = 1440; vw = (int)Math.Round(vh * aspect / 2.0) * 2; }
+                vw -= vw % 2;
+                using (RegistryKey root = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Parsec\vdd"))
                 {
-                    if (key != null)
+                    if (root != null)
                     {
-                        int w = clientW > 128 ? clientW : 1280;
-                        int h = clientH > 128 ? clientH : 960;
-                        // 保持与接收端一致的宽高比，限制在 1280~2560 宽度范围内
-                        double aspect = (double)w / h;
-                        int vw = aspect > 1.3 ? 1920 : 1600;
-                        int vh = (int)Math.Round(vw / aspect / 2.0) * 2;
-                        if (vh < 720) vh = 720;
-                        if (vh > 1440) { vh = 1440; vw = (int)Math.Round(vh * aspect / 2.0) * 2; }
-                        key.SetValue("width", vw, RegistryValueKind.DWord);
-                        key.SetValue("height", vh, RegistryValueKind.DWord);
-                        key.SetValue("hz", 60, RegistryValueKind.DWord);
-                        log("Parsec VDD 预设分辨率: " + vw + "x" + vh + "@60");
+                        for (int i = 0; i < 5; i++)
+                        {
+                            using (RegistryKey key = root.CreateSubKey(i.ToString()))
+                            {
+                                if (key == null) continue;
+                                key.SetValue("width", vw, RegistryValueKind.DWord);
+                                key.SetValue("height", vh, RegistryValueKind.DWord);
+                                key.SetValue("hz", 60, RegistryValueKind.DWord);
+                            }
+                        }
+                        log("Parsec VDD 预设分辨率(0..4): " + vw + "x" + vh + "@60");
                     }
                 }
             }
@@ -128,10 +136,44 @@ namespace iDisplaySender
             }
         }
 
+        /// <summary>
+        /// 由主进程（非提权）持续向 Parsec VDD 发送 UPDATE 保活。
+        /// 提权安装子进程退出后，若无保活，驱动会在约 1 秒内自动拔出所有虚拟显示器（表现为扩展屏黑屏）。
+        /// INF 授权 Everyone 读写设备接口，因此普通权限主进程也能直接打开设备。
+        /// </summary>
+        public static bool StartKeepAlive(Action<string> log = null)
+        {
+            lock (_lock)
+            {
+                if (_keepAlive != null && _keepAlive.IsAlive &&
+                    _handle != IntPtr.Zero && _handle != new IntPtr(-1))
+                    return true;
+                IntPtr h = OpenDeviceHandle();
+                if (h == IntPtr.Zero || h == new IntPtr(-1))
+                {
+                    if (log != null) log("Parsec VDD 保活：设备接口尚未就绪");
+                    return false;
+                }
+                if (_handle != IntPtr.Zero && _handle != new IntPtr(-1)) CloseHandle(_handle);
+                _handle = h;
+                IoControl(h, VDD_IOCTL_UPDATE, null, 0);
+                if (_keepAlive == null || !_keepAlive.IsAlive)
+                {
+                    _keepAlive = new Thread(KeepAliveLoop) { IsBackground = true, Name = "ParsecVddKeepAlive" };
+                    _keepAlive.Start();
+                    if (log != null) log("Parsec VDD 保活线程已启动（主进程维持虚拟扩展屏）");
+                }
+                return true;
+            }
+        }
+
         /// <summary>查询 Parsec VDD 设备接口是否已安装。</summary>
         public static bool IsInstalled()
         {
-            return OpenDeviceHandle() != IntPtr.Zero;
+            IntPtr h = OpenDeviceHandle();
+            if (h == IntPtr.Zero || h == new IntPtr(-1)) return false;
+            CloseHandle(h);
+            return true;
         }
 
         private static IntPtr OpenDeviceHandle()
@@ -221,7 +263,7 @@ namespace iDisplaySender
                     string output = p.StandardOutput.ReadToEnd();
                     if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } return -2; }
                     if (!string.IsNullOrEmpty(output))
-                        AppLog.Write("nefconw: " + output.Replace("\r", " ").Replace("\n", " ").Trim());
+                        AppLog.Write("Parsec VDD 安装命令: " + output.Replace("\r", " ").Replace("\n", " ").Trim());
                     return p.ExitCode;
                 }
             }

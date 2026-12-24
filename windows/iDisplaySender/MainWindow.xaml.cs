@@ -182,6 +182,8 @@ namespace iDisplaySender
         // ---------- 设备列表（按当前模式实时过滤） ----------
         private void DeviceSweep(object sender, EventArgs e)
         {
+            if (_settings != null && _settings.CaptureSource == CaptureMode.Extend)
+                VirtualDisplayManager.EnsureKeepAlive();
             UsbDeviceMonitor.Instance.CheckChanges();
             DateTime now = DateTime.UtcNow;
             lock (_devicesLock)

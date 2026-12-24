@@ -83,6 +83,12 @@ namespace iDisplaySender
 
         public static string LastStatus { get { return _lastStatus; } }
 
+        /// <summary>主进程持续保活 Parsec VDD 虚拟屏，避免提权安装子进程退出后虚拟显示器被自动拔出。</summary>
+        public static void EnsureKeepAlive()
+        {
+            try { ParsecVddClient.StartKeepAlive(); } catch { }
+        }
+
         /// <summary>
         /// 确保扩展桌面就绪（可在后台线程调用）。返回当前可用的扩展显示器，失败时返回 null。
         /// </summary>
@@ -91,6 +97,7 @@ namespace iDisplaySender
             Screen existing = FindTargetScreen();
             if (existing != null)
             {
+                EnsureKeepAlive();
                 _lastStatus = "已存在扩展显示器 " + existing.Bounds.Width + "x" + existing.Bounds.Height;
                 return existing;
             }
@@ -134,9 +141,13 @@ namespace iDisplaySender
                         if (log != null) log("虚拟扩展屏安装结果: " + _lastStatus);
                     }
                 }
+                // 提权安装子进程即将退出：主进程立即接管 Parsec VDD 保活，否则虚拟屏会在 ~1 秒内自动拔出
+                EnsureKeepAlive();
+
                 // 等待 Windows 完成显示拓扑切换
                 for (int i = 0; i < 20; i++)
                 {
+                    EnsureKeepAlive();
                     Screen found = FindTargetScreen();
                     if (found != null) return found;
                     Thread.Sleep(250);
