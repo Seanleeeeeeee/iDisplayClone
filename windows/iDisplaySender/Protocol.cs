@@ -176,5 +176,6 @@ namespace iDisplaySender
         [DataMember(Name = "port", EmitDefaultValue = false)] public int? Port;         // host_info: 电脑 TCP 端口
         [DataMember(Name = "serial", EmitDefaultValue = false)] public string Serial;   // host_info: USB 设备序列号
         [DataMember(Name = "auto", EmitDefaultValue = false)] public bool? Auto;        // host_info: Windows 是否允许自动投屏
+        [DataMember(Name = "quality", EmitDefaultValue = false)] public int? Quality;   // 画质档位 0..5（与双端设置一致）
     }
 }

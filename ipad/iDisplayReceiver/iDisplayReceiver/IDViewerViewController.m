@@ -8,10 +8,12 @@
 #import "IDVideoView.h"
 #import "IDProtocol.h"
 #import "IDAudioPlayer.h"
+#import "IDSettings.h"
+#import "IDSettingsViewController.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
-@interface IDViewerViewController () <IDStreamClientDelegate, IDH264DecoderDelegate, UIGestureRecognizerDelegate> {
+@interface IDViewerViewController () <IDStreamClientDelegate, IDH264DecoderDelegate, UIGestureRecognizerDelegate, IDSettingsViewControllerDelegate> {
     IDHost *_host;
     int _usbSocket;
     IDStreamClient *_client;
@@ -23,6 +25,7 @@
     UIView *_statusDot;
     UIView *_topBar;
     UIButton *_disconnectBtn;
+    UIButton *_settingsBtn;
     BOOL _controlEnabled;   // 触摸回传开关
     BOOL _barsHidden;
     NSString *_infoBase;
@@ -79,7 +82,7 @@
     _statusDot.layer.cornerRadius = 5;
     [_topBar addSubview:_statusDot];
 
-    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(34, 10, self.view.frame.size.width - 130, 26)];
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(34, 10, self.view.frame.size.width - 235, 26)];
     _statusLabel.text = @"等待设备连接";
     _statusLabel.textColor = [UIColor whiteColor];
     _statusLabel.font = [UIFont boldSystemFontOfSize:14];
@@ -92,6 +95,15 @@
     _infoLabel.font = [UIFont systemFontOfSize:12];
     _infoLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [_topBar addSubview:_infoLabel];
+
+    _settingsBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    _settingsBtn.frame = CGRectMake(self.view.frame.size.width - 188, 12, 80, 32);
+    [_settingsBtn setTitle:@"画质/帧率" forState:UIControlStateNormal];
+    [_settingsBtn setTitleColor:[UIColor colorWithRed:0.25 green:0.62 blue:1.0 alpha:1.0]
+                        forState:UIControlStateNormal];
+    _settingsBtn.titleLabel.font = [UIFont systemFontOfSize:12];
+    [_settingsBtn addTarget:self action:@selector(openSettings:) forControlEvents:UIControlEventTouchUpInside];
+    [_topBar addSubview:_settingsBtn];
 
     _disconnectBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     _disconnectBtn.frame = CGRectMake(self.view.frame.size.width - 100, 12, 84, 32);
@@ -254,6 +266,36 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
     _client.autoReconnect = NO;
     [_client disconnect];
     [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)openSettings:(id)sender {
+    IDSettingsViewController *vc = [[IDSettingsViewController alloc] init];
+    vc.delegate = self;
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+#pragma mark - 画质/帧率设置
+
+- (void)settingsViewController:(IDSettingsViewController *)vc
+              didChangeQuality:(NSInteger)quality
+                           fps:(NSInteger)fps {
+    [_client sendQuality:quality fps:fps];
+    [self updateStatus:[NSString stringWithFormat:@"画质已切换: %@ · %@",
+                        [IDSettings qualityTitles][quality], [self fpsTitle:fps]]];
+}
+
+- (NSString *)fpsTitle:(NSInteger)fps {
+    NSUInteger idx = [[IDSettings fpsValues] indexOfObject:@(fps)];
+    if (idx != NSNotFound && idx < [IDSettings fpsTitles].count)
+        return [IDSettings fpsTitles][idx];
+    return [NSString stringWithFormat:@"%ld fps", (long)fps];
+}
+
+- (void)streamClient:(id)client didChangeQuality:(NSInteger)quality fps:(NSInteger)fps {
+    [self updateStatus:[NSString stringWithFormat:@"画质已同步: %@ · %@",
+                        (quality >= 0 && quality < (NSInteger)[IDSettings qualityTitles].count)
+                            ? [IDSettings qualityTitles][quality] : @"自适应",
+                        [self fpsTitle:fps]]];
 }
 
 #pragma mark - 流客户端回调

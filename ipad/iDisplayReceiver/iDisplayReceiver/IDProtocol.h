@@ -61,6 +61,15 @@ BOOL IDParseFrameHeader(const uint8_t *buf, NSUInteger len, IDFrameHeader *heade
                         screenH:(NSInteger)h
                       transport:(NSString *)transport;
 
+/// 构造 hello（附带接收端画质档位 0..5 与帧率 0/15/20/24/30/60，双端设置同步）
++ (NSData *)helloWithDeviceName:(NSString *)name
+                             os:(NSString *)os
+                        screenW:(NSInteger)w
+                        screenH:(NSInteger)h
+                      transport:(NSString *)transport
+                        quality:(NSInteger)quality
+                            fps:(NSInteger)fps;
+
 /// 解析控制消息 JSON 为字典
 + (NSDictionary *)parseControl:(NSData *)data;
 

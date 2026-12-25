@@ -116,5 +116,20 @@ namespace iDisplaySender
 
         public int EffectiveWidth(int fallback) { return Width > 0 ? Width : fallback; }
         public int EffectiveHeight(int fallback) { return Height > 0 ? Height : fallback; }
+
+        /// <summary>帧率档位与下拉框索引一一对应（与接收端 IDSettings 完全一致）。</summary>
+        public static int FpsFromIndex(int idx)
+        {
+            switch (idx) { case 1: return 0; case 2: return 15; case 3: return 20; case 4: return 24; case 5: return 60; default: return 30; }
+        }
+        public static int FpsToIndex(int fps)
+        {
+            switch (fps) { case 0: return 1; case 15: return 2; case 20: return 3; case 24: return 4; case 60: return 5; default: return 0; }
+        }
+        public static bool IsValidQuality(int q) { return q >= 0 && q <= 5; }
+        public static bool IsValidFps(int fps)
+        {
+            return fps == 0 || fps == 15 || fps == 20 || fps == 24 || fps == 30 || fps == 60;
+        }
     }
 }

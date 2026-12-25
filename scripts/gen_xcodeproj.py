@@ -19,6 +19,8 @@ M = [
     ("IDVideoView.m", "sourcecode.c.objc"),
     ("IDDevicesViewController.m", "sourcecode.c.objc"),
     ("IDViewerViewController.m", "sourcecode.c.objc"),
+    ("IDSettings.m", "sourcecode.c.objc"),
+    ("IDSettingsViewController.m", "sourcecode.c.objc"),
 ]
 H = [
     ("AppDelegate.h", "sourcecode.c.h"),
@@ -31,6 +33,8 @@ H = [
     ("IDVideoView.h", "sourcecode.c.h"),
     ("IDDevicesViewController.h", "sourcecode.c.h"),
     ("IDViewerViewController.h", "sourcecode.c.h"),
+    ("IDSettings.h", "sourcecode.c.h"),
+    ("IDSettingsViewController.h", "sourcecode.c.h"),
 ]
 FRAMEWORKS = ["UIKit", "Foundation", "VideoToolbox", "CoreMedia",
               "CoreVideo", "QuartzCore", "ImageIO", "CoreImage", "AVFoundation",

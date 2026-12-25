@@ -5,7 +5,8 @@
 
 #import <UIKit/UIKit.h>
 #import "IDDiscovery.h"
+#import "IDSettingsViewController.h"
 
-@interface IDDevicesViewController : UITableViewController <IDDiscoveryDelegate>
+@interface IDDevicesViewController : UITableViewController <IDDiscoveryDelegate, IDSettingsViewControllerDelegate>
 
 @end

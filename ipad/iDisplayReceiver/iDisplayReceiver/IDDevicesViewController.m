@@ -7,6 +7,8 @@
 #import "IDViewerViewController.h"
 #import "IDProtocol.h"
 #import "IDUsbListener.h"
+#import "IDSettings.h"
+#import "IDSettingsViewController.h"
 #import <QuartzCore/QuartzCore.h>
 #import <unistd.h>
 #import <sys/socket.h>
@@ -34,6 +36,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     IDUsbListener *_usbListener;       // 8901：Windows usbmux 有线通道
     IDUsbListener *_wirelessListener;  // 8900：Windows 点击设备主动发起的无线连接
     NSMutableArray *_hosts;
+    NSMutableArray *_visibleHosts;     // 当前模式可见且稳定排序的设备
+    NSString *_listSignature;          // 列表签名：未变化时绝不 reloadData，消除频闪
     UIAlertView *_manualAlert;
     IDConnMode _connMode;
     UISegmentedControl *_modeSwitch;
@@ -56,6 +60,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
         _wirelessListener.delegate = self;
         _wirelessListener.tag = 2;
         _hosts = [NSMutableArray array];
+        _visibleHosts = [NSMutableArray array];
+        _listSignature = @"";
         _usbPending = [NSMutableDictionary dictionary];
         _usbLock = [[NSLock alloc] init];
         _connMode = IDConnModeWireless;
@@ -110,6 +116,11 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     [header addSubview:_headerLabel];
     self.tableView.tableHeaderView = header;
 
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"画质/帧率"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(openSettings:)];
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"输入 IP"
                                          style:UIBarButtonItemStylePlain
@@ -138,20 +149,57 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     _connMode = (IDConnMode)seg.selectedSegmentIndex;
     _discovery.broadcastMode = (_connMode == IDConnModeWireless) ? @"wireless" : @"wired";
     [_discovery sendPeerBeacon];
-    [_hosts removeAllObjects];
-    [_discovery clearHosts];
-    // 切回有线模式时恢复仍存活的待点击 USB 电脑
+    // 保留 _hosts 与发现缓存，切换模式只重算可见列表，避免先清空再等待广播造成的闪屏
     if (_connMode == IDConnModeWired) {
         [_usbLock lock];
         for (NSString *key in _usbPending) {
             IDUsbPending *p = [_usbPending objectForKey:key];
-            if (!p.consumed && p.host) [_hosts addObject:p.host];
+            if (!p.consumed && p.host && ![_hosts containsObject:p.host]) [_hosts addObject:p.host];
         }
         [_usbLock unlock];
     }
-    [self.tableView reloadData];
+    [self refreshDeviceList];
     [self updateHeaderText];
     self.navigationItem.rightBarButtonItem.title = @"输入 IP";
+}
+
+#pragma mark - 设备列表稳定刷新（签名去重 + 稳定排序）
+
+- (void)refreshDeviceList {
+    NSMutableArray *visible = [NSMutableArray array];
+    for (IDHost *h in _hosts) {
+        BOOL show = (_connMode == IDConnModeWireless)
+            ? ([h.source isEqualToString:@"lan"] || [h.source isEqualToString:@"manual"])
+            : [h.source isEqualToString:@"usb"];
+        if (show) [visible addObject:h];
+    }
+    [visible sortUsingComparator:^NSComparisonResult(IDHost *a, IDHost *b) {
+        NSInteger sa = [a.source isEqualToString:@"usb"] ? 0 : ([a.source isEqualToString:@"manual"] ? 2 : 1);
+        NSInteger sb = [b.source isEqualToString:@"usb"] ? 0 : ([b.source isEqualToString:@"manual"] ? 2 : 1);
+        if (sa != sb) return sa < sb ? NSOrderedAscending : NSOrderedDescending;
+        NSComparisonResult r = [a.ip compare:b.ip];
+        return r != NSOrderedSame ? r : [a.name compare:b.name];
+    }];
+    NSMutableString *sig = [NSMutableString string];
+    for (IDHost *h in visible)
+        [sig appendFormat:@"%@|%@|%@|%@;", h.source, h.ip, h.name, h.hostDesc ?: @""];
+    if ([sig isEqualToString:_listSignature]) return;
+    _listSignature = [sig copy];
+    _visibleHosts = visible;
+    [self.tableView reloadData];
+}
+
+- (void)openSettings:(id)sender {
+    IDSettingsViewController *vc = [[IDSettingsViewController alloc] init];
+    vc.delegate = self;
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)settingsViewController:(IDSettingsViewController *)vc
+              didChangeQuality:(NSInteger)quality
+                           fps:(NSInteger)fps {
+    // 未投屏时仅保存；建立连接时随 hello 同步给 Windows 发射端
+    (void)quality; (void)fps;
 }
 
 - (void)updateHeaderText {
@@ -255,11 +303,22 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
                 }
                 [_usbPending setObject:pending forKey:@"USB"];
                 [_usbLock unlock];
-                for (NSInteger i = (NSInteger)_hosts.count - 1; i >= 0; i--) {
-                    if ([[[_hosts objectAtIndex:i] source] isEqualToString:@"usb"]) [_hosts removeObjectAtIndex:i];
+                // 复用已有 USB 主机对象，保证点击列表时 pending.host == host 成立
+                IDHost *displayHost = nil;
+                for (IDHost *h in _hosts) {
+                    if ([h.source isEqualToString:@"usb"]) { displayHost = h; break; }
                 }
-                if (_connMode == IDConnModeWired) [_hosts addObject:host];
-                [self.tableView reloadData];
+                if (displayHost) {
+                    displayHost.name = host.name;
+                    displayHost.ip = host.ip;
+                    displayHost.tcpPort = host.tcpPort;
+                    displayHost.hostDesc = host.hostDesc;
+                } else {
+                    displayHost = host;
+                    [_hosts addObject:displayHost];
+                }
+                pending.host = displayHost;
+                [self refreshDeviceList];
                 [self performSelectorInBackground:@selector(usbKeepAlive:) withObject:pending];
             }
         });
@@ -320,9 +379,12 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
                 [_usbLock unlock];
                 if (current) {
                     for (NSInteger i = (NSInteger)_hosts.count - 1; i >= 0; i--) {
-                        if ([[[_hosts objectAtIndex:i] source] isEqualToString:@"usb"]) [_hosts removeObjectAtIndex:i];
+                        if ([_hosts objectAtIndex:i] == pending.host) {
+                            [_hosts removeObjectAtIndex:i];
+                            break;
+                        }
                     }
-                    [self.tableView reloadData];
+                    [self refreshDeviceList];
                 }
             });
         }
@@ -346,10 +408,19 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     if (!show) return;
 
     for (IDHost *h in _hosts) {
-        if ([h.ip isEqualToString:host.ip]) return;
+        if ([h.ip isEqualToString:host.ip] && [h.source isEqualToString:host.source]) {
+            h.lastSeen = [NSDate date];
+            if (![h.name isEqualToString:host.name] ||
+                ![(h.hostDesc ?: @"") isEqualToString:(host.hostDesc ?: @"")]) {
+                h.name = host.name;
+                h.hostDesc = host.hostDesc;
+                [self refreshDeviceList];
+            }
+            return; // 已存在只刷新活跃时间，不重复插入/整表重载
+        }
     }
     [_hosts addObject:host];
-    [self.tableView reloadData];
+    [self refreshDeviceList];
 
     // 仅登记到设备列表，不自动开始投屏：由用户点击设备决定连接时机与对象
 }
@@ -361,7 +432,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 #pragma mark - TableView
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return _hosts.count;
+    return _visibleHosts.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -404,7 +475,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     card.frame = CGRectMake(12, 4, self.view.frame.size.width - 24, 68);
     UILabel *name = (UILabel *)[card viewWithTag:101];
     UILabel *detail = (UILabel *)[card viewWithTag:102];
-    IDHost *host = _hosts[indexPath.row];
+    IDHost *host = _visibleHosts[indexPath.row];
 
     NSString *sourceTag = @"无线";
     if ([host.source isEqualToString:@"usb"]) sourceTag = @"有线";
@@ -417,8 +488,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.row < 0 || indexPath.row >= (NSInteger)_hosts.count) return;
-    IDHost *host = _hosts[indexPath.row];
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)_visibleHosts.count) return;
+    IDHost *host = _visibleHosts[indexPath.row];
     if ([host.source isEqualToString:@"usb"]) {
         IDUsbPending *pending = nil;
         [_usbLock lock];

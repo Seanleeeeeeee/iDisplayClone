@@ -40,8 +40,18 @@ namespace iDisplaySender
         public event Action<string, int, bool> OnUsbDevice;
         /// <summary>当前链路信息：transport(wireless/usb), label。</summary>
         public event Action<string, string> OnTransport;
+        /// <summary>接收端修改画质/帧率后同步给 Windows UI：quality(0..5), fps(0/15/20/24/30/60)。</summary>
+        public event Action<int, int> OnRemoteQuality;
 
         public bool AutoConnectSuppressed { get { return _suppressAutoConnect; } }
+
+        /// <summary>Windows 端改动画质/帧率后同步给接收端，双端下拉框保持一致。</summary>
+        public void SendQualityToPeer()
+        {
+            ClientSession s;
+            lock (_sessionLock) { s = _session; }
+            if (s != null && s.Connected) s.SendQuality((int)_settings.Quality, _settings.Fps);
+        }
 
         public StreamServer(AppSettings settings)
         {
@@ -154,6 +164,12 @@ namespace iDisplaySender
         {
             Action<string, string> h = OnTransport;
             if (h != null) h(transport, label);
+        }
+
+        private void FireRemoteQuality(int quality, int fps)
+        {
+            Action<int, int> h = OnRemoteQuality;
+            if (h != null) h(quality, fps);
         }
 
         private void AcceptLoop()
@@ -289,7 +305,7 @@ namespace iDisplaySender
 
         private void RegisterSession(Socket socket, byte[] initialData, string transport, string peerLabel)
         {
-            ClientSession newSession = new ClientSession(socket, _settings, initialData, transport, peerLabel);
+            ClientSession newSession = new ClientSession(this, socket, _settings, initialData, transport, peerLabel);
             newSession.OnLog += Log;
             newSession.OnStats += (f, k) => { Action<int, int> h = OnStats; if (h != null) h(f, k); };
             newSession.OnSessionInfo += (c, w, h) => { Action<string, int, int> eh = OnSessionInfo; if (eh != null) eh(c, w, h); };
@@ -358,6 +374,7 @@ namespace iDisplaySender
         // ---------------- 单个客户端会话 ----------------
         private class ClientSession : IDisposable
         {
+            private readonly StreamServer _owner;
             private readonly Socket _socket;
             private readonly NetworkStream _stream;
             private byte[] _preBuffer;
@@ -385,6 +402,7 @@ namespace iDisplaySender
             private volatile int _activeFps;       // 自适应后的实际帧率
             private volatile int _activeBitrate;   // 自适应后的实际码率
             private string _captureKey = "";       // 投屏源设置指纹，用于实时切换
+            private string _qualityKey = "";       // 画质/帧率指纹，独立于显示器拓扑变化
             private readonly DisplayBlanker _blanker = new DisplayBlanker(); // 仅第二屏幕投屏：电脑熄屏
             private int _blackWarnings;            // 熄屏后采集全黑的提示次数（不唤醒屏幕）
             private Bitmap _lastGoodBitmap;        // 熄屏后显卡断电抓黑时的保底画面，避免接收端闪黑
@@ -423,9 +441,22 @@ namespace iDisplaySender
                 catch { return false; }
             }
 
-            public ClientSession(Socket socket, AppSettings settings, byte[] initialData,
+            /// <summary>把当前画质/帧率同步到接收端（用于双端设置一致）。</summary>
+            public void SendQuality(int quality, int fps)
+            {
+                ControlMessage q = new ControlMessage();
+                q.Cmd = "set_quality";
+                q.T = Protocol.NowMs();
+                q.Quality = quality;
+                q.Fps = fps;
+                q.Adaptive = _settings.AdaptiveQuality;
+                SendControl(q);
+            }
+
+            public ClientSession(StreamServer owner, Socket socket, AppSettings settings, byte[] initialData,
                                  string transport, string peerLabel)
             {
+                _owner = owner;
                 _socket = socket;
                 try { _socket.NoDelay = true; } catch { } // TCP_NODELAY 降延迟
                 _stream = new NetworkStream(socket, true);
@@ -548,6 +579,25 @@ namespace iDisplaySender
                                 Log("扩展屏未就绪：" + VirtualDisplayManager.LastStatus);
                         });
                     }
+                    // 接收端「画质/帧率」选项随 hello 同步，双端以接收端偏好为准并保持 UI 一致
+                    bool remoteQuality = false;
+                    if (msg.Quality.HasValue && AppSettings.IsValidQuality(msg.Quality.Value))
+                    {
+                        _settings.ApplyPreset((QualityPreset)msg.Quality.Value);
+                        remoteQuality = true;
+                    }
+                    if (msg.Fps.HasValue && AppSettings.IsValidFps(msg.Fps.Value))
+                    {
+                        _settings.Fps = msg.Fps.Value;
+                        remoteQuality = true;
+                    }
+                    if (remoteQuality)
+                    {
+                        _settings.Save();
+                        _owner.FireRemoteQuality((int)_settings.Quality, _settings.Fps);
+                        Log("接收端画质/帧率已同步: " + (int)_settings.Quality + " 档 · " +
+                            (_settings.Fps > 0 ? _settings.Fps + " fps" : "自适应"));
+                    }
                     _fps = _settings.Fps > 0
                         ? Math.Min(_settings.Fps, _profile.MaxFps)
                         : Math.Min(30, _profile.MaxFps);
@@ -565,6 +615,7 @@ namespace iDisplaySender
                     ack.Codec = _encoder != null ? _encoder.Name : "NONE";
                     ack.Width = _width; ack.Height = _height;
                     ack.Fps = _activeFps; ack.Bitrate = _activeBitrate * 1000;
+                    ack.Quality = (int)_settings.Quality;
                     ack.Session = Guid.NewGuid().ToString("N").Substring(0, 8);
                     ack.Mode = CaptureSourceName(_settings.CaptureSource);
                     ack.Adaptive = _settings.AdaptiveQuality;
@@ -630,7 +681,43 @@ namespace iDisplaySender
                 }
                 else if (msg.Cmd == "set_quality")
                 {
-                    if (msg.Width.HasValue && msg.Height.HasValue)
+                    bool changed = false;
+                    if (msg.Quality.HasValue && AppSettings.IsValidQuality(msg.Quality.Value))
+                    {
+                        _settings.ApplyPreset((QualityPreset)msg.Quality.Value);
+                        changed = true;
+                    }
+                    if (msg.Fps.HasValue && AppSettings.IsValidFps(msg.Fps.Value))
+                    {
+                        _settings.Fps = msg.Fps.Value;
+                        changed = true;
+                    }
+                    if (changed)
+                    {
+                        _settings.Save();
+                        _adaptiveScale = 1.0;
+                        _fps = _settings.Fps > 0
+                            ? Math.Min(_settings.Fps, _profile.MaxFps)
+                            : Math.Min(30, _profile.MaxFps);
+                        _activeFps = _fps;
+                        _activeBitrate = Math.Min(_profile.MaxBitrateKbps,
+                            Math.Max(_profile.RecommendBitrateKbps(_width, _height, _activeFps),
+                                     Math.Min(_settings.BitrateKbps, _profile.MaxBitrateKbps)));
+                        _activeQuality = Math.Max(_settings.MjpegQuality, _profile.MinMjpegQuality);
+                        _qualityKey = QualityKey();
+                        lock (_codecLock)
+                        {
+                            RebuildEncoder();
+                            _captureKey = CaptureKey();
+                            Action<string, int, int> si = OnSessionInfo;
+                            if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
+                        }
+                        _owner.FireRemoteQuality((int)_settings.Quality, _settings.Fps);
+                        Log("接收端实时切换画质/帧率: " + (int)_settings.Quality + " 档 · " +
+                            (_settings.Fps > 0 ? _settings.Fps + " fps" : "自适应") +
+                            " · " + _width + "x" + _height);
+                    }
+                    else if (msg.Width.HasValue && msg.Height.HasValue)
                     {
                         lock (_codecLock)
                         {
@@ -638,6 +725,8 @@ namespace iDisplaySender
                             _activeQuality = Math.Max(_settings.MjpegQuality, _profile.MinMjpegQuality);
                             if (_encoder != null) { try { _encoder.Dispose(); } catch { } _encoder = null; }
                             InitEncoder(_settings.Codec == CodecPreference.H264 ? "h264" : "mjpeg");
+                            _captureKey = CaptureKey();
+                            _qualityKey = QualityKey();
                             Action<string, int, int> si = OnSessionInfo;
                             if (si != null) si(_encoder != null ? _encoder.Name : "NONE", _width, _height);
                             Log("画质切换: " + _width + "x" + _height);
@@ -671,6 +760,7 @@ namespace iDisplaySender
                 _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
                                                _settings.TargetTitle, _settings.ShowCursor);
                 _captureKey = CaptureKey();
+                _qualityKey = QualityKey();
                 // 投屏尺寸按采集源实际分辨率 + DPI + 画质档位 + 接收端硬件能力 + 自适应倍率
                 Size outSize = ScreenCapturer.ComputeOutputSize(_capturer.NativeSize, _settings,
                                                                 _clientScreenW, _clientScreenH);
@@ -721,6 +811,12 @@ namespace iDisplaySender
                 _encoder = new MjpegEncoder(_activeQuality);
             }
 
+            private string QualityKey()
+            {
+                return (int)_settings.Quality + "|" + _settings.Fps + "|" +
+                       _settings.BitrateKbps + "|" + _settings.MjpegQuality;
+            }
+
             private string CaptureKey()
             {
                 // 显示器拓扑（新增/移除虚拟扩展屏）变化时也触发重建，使扩展桌面自动生效
@@ -734,7 +830,7 @@ namespace iDisplaySender
                 catch { }
                 return _settings.CaptureSource + "|" + _settings.CaptureIndex + "|" +
                        _settings.TargetTitle + "|" + _settings.ShowCursor + "|" +
-                       _settings.AllowInput + "|" + _settings.Quality + "|" + topo;
+                       _settings.AllowInput + "|" + QualityKey() + "|" + topo;
             }
 
             // ---- 采集编码写循环：帧队列深度 1 ----
@@ -751,8 +847,10 @@ namespace iDisplaySender
                         if (_encoder == null || _capturer == null) { Thread.Sleep(20); continue; }
                     }
 
-                    // 投屏源/窗口/触摸权限/画质档位变更即时生效，无需重新连接
-                    if (_captureKey != CaptureKey())
+                    // 投屏源/窗口/触摸权限/画质档位/帧率变更即时生效，无需重新连接
+                    string curCaptureKey = CaptureKey();
+                    string curQualityKey = QualityKey();
+                    if (_captureKey != curCaptureKey || _qualityKey != curQualityKey)
                     {
                         try
                         {
@@ -760,16 +858,19 @@ namespace iDisplaySender
                             {
                                 int oldW = _width, oldH = _height;
                                 bool oldInput = _allowInput;
-                                string newKey = CaptureKey();
-                                bool qualityChanged = _captureKey.LastIndexOf('|') >= 0 &&
-                                                      _captureKey.Substring(_captureKey.LastIndexOf('|') + 1) !=
-                                                      newKey.Substring(newKey.LastIndexOf('|') + 1);
+                                bool qualityChanged = _qualityKey != curQualityKey;
                                 if (qualityChanged)
                                 {
                                     _adaptiveScale = 1.0;
-                                    _activeQuality = _settings.MjpegQuality;
+                                    _activeQuality = Math.Max(_settings.MjpegQuality, _profile.MinMjpegQuality);
+                                    _fps = _settings.Fps > 0
+                                        ? Math.Min(_settings.Fps, _profile.MaxFps)
+                                        : Math.Min(30, _profile.MaxFps);
                                     _activeFps = _fps;
-                                    _activeBitrate = _settings.BitrateKbps;
+                                    _activeBitrate = Math.Min(_profile.MaxBitrateKbps,
+                                        Math.Max(_profile.RecommendBitrateKbps(_width, _height, _activeFps),
+                                                 Math.Min(_settings.BitrateKbps, _profile.MaxBitrateKbps)));
+                                    _qualityKey = curQualityKey;
                                 }
                                 if (_capturer != null) _capturer.Dispose();
                                 _capturer = new ScreenCapturer(_settings.CaptureSource, _settings.CaptureIndex,
@@ -779,7 +880,7 @@ namespace iDisplaySender
                                 _adaptiveScale = Math.Max(0.5, Math.Min(1.0, _adaptiveScale));
                                 _width = Math.Max(2, (int)Math.Round(outSize.Width * _adaptiveScale / 2.0) * 2);
                                 _height = Math.Max(2, (int)Math.Round(outSize.Height * _adaptiveScale / 2.0) * 2);
-                                _captureKey = newKey;
+                                _captureKey = curCaptureKey;
                                 _allowInput = _settings.AllowInput;
                                 _blackWarnings = 0;
                                 lock (_goodBmpLock)

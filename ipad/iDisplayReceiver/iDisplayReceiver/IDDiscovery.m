@@ -169,7 +169,18 @@
 
                 BOOL isNew = NO;
                 [_hostLock lock];
-                if (_running && _hosts[ip] == nil) {
+                IDHost *existing = _hosts[ip];
+                if (existing) {
+                    // 心跳只刷新活跃时间与能力，避免重复回调导致设备列表频闪
+                    existing.lastSeen = [NSDate date];
+                    existing.name = host.name;
+                    existing.hostDesc = host.hostDesc;
+                    existing.tcpPort = host.tcpPort;
+                    existing.codecs = host.codecs;
+                    existing.ver = host.ver;
+                    existing.usbReady = host.usbReady;
+                    existing.source = host.source;
+                } else if (_running) {
                     _hosts[ip] = host;
                     isNew = YES;
                 }

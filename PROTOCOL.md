@@ -80,16 +80,18 @@
 **握手**
 ```json
 // iPhone/iPad → Windows
-{"cmd":"hello","device":"iPad Pro","os":"8.4.1","model":"iPad7,5","cores":4,"mem":3145728000,"screenW":2048,"screenH":1536,"codecs":["h264","mjpeg"],"audio":true,"transport":"wireless","token":""}
+{"cmd":"hello","device":"iPad Pro","os":"8.4.1","model":"iPad7,5","cores":4,"mem":3145728000,"screenW":2048,"screenH":1536,"codecs":["h264","mjpeg"],"audio":true,"transport":"wireless","quality":3,"fps":30,"token":""}
 // Windows → iPhone/iPad
-{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"session":"a1b2c3","ok":true,"audio":true,"audioRate":16000,"audioCh":1,"mode":"仅电脑屏幕","adaptive":true,"input":true}
+{"cmd":"hello_ack","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000,"quality":3,"session":"a1b2c3","ok":true,"audio":true,"audioRate":16000,"audioCh":1,"mode":"仅电脑屏幕","adaptive":true,"input":true}
 ```
 - `model`/`cores`/`mem`（接收端 hello）：由 `sysctlbyname` 读取的硬件型号、CPU 核心数与内存，供发送端按接收端硬件能力分级（高/中/基础）选择初始分辨率、帧率、码率及自适应下限。
 - `audio`（接收端 hello）：声明是否支持声音接收。
 - `transport`（接收端 hello）：`wired`（USB 有线自动识别）或 `wireless`（无线连接），供发送端区分连接来源。
+- `quality`/`fps`（接收端 hello）：接收端「画质/帧率」选项（`quality` 0..5 对应 自适应/流畅720p/标准900p/高清1080p/超清1440p/原画；`fps` 为 0=自适应或 15/20/24/30/60），连接时同步到 Windows 发射端并保持双端下拉框一致。
+- `quality`（hello_ack）：发送端当前生效的画质档位；`fps` 为当前实际帧率。
 - `audio`/`audioRate`/`audioCh`（hello_ack）：发送端确认是否推音频及格式；三者齐备且 `audio=true` 时才会收到 type=0x03 帧。
 - `mode`/`adaptive`/`input`（hello_ack）：投屏模式名称、是否启用网络自适应、是否允许触摸控制电脑（由发送端「更多设置」决定，含熄屏「仅第二屏幕投屏」模式），供接收端运行指示栏显示。
-- 投屏模式参考 Win10 投影：`仅电脑屏幕`=整个屏幕（完整虚拟桌面，含主屏与扩展区域）；`扩展`=把接收端作为 Windows 真正的独立扩展显示器：选择该模式时以 64 位管理员权限一次性安装内置签名虚拟显示驱动（MttVDD/IddCx）、创建 `Root\MttVDD` 设备并按接收端屏幕比例把虚拟显示器放到主屏右侧设为扩展桌面，与主屏拼接为统一虚拟桌面，鼠标与窗口可跨屏自由移动；采集该显示器完整画面，触摸映射回扩展显示器坐标并在相邻边缘预留跨屏区可将鼠标拖回主屏，可直接把主屏放不下的窗口拖到接收端显示（无额外启动按钮）；`窗口`=所有已打开窗口（含最小化的程序窗口，可择一投屏）；`仅第二屏幕投屏`=仅物理主屏熄屏（跳过虚拟显示器），接收端仍显示整个屏幕。
+- 投屏模式参考 Win10 投影：`仅电脑屏幕`=整个屏幕（完整虚拟桌面，含主屏与扩展区域）；`扩展`=把接收端作为 Windows 真正的独立扩展显示器：选择该模式时以 64 位管理员权限一次性安装内置 WHQL 签名虚拟显示驱动（Parsec VDD 0.41/0.45）、创建虚拟显示器并按接收端屏幕比例放到主屏右侧设为扩展桌面，与主屏拼接为统一虚拟桌面，鼠标与窗口可跨屏自由移动；采集该显示器完整画面，触摸映射回扩展显示器坐标并在相邻边缘预留跨屏区可将鼠标拖回主屏，可直接把主屏放不下的窗口拖到接收端显示（无额外启动按钮）；`窗口`=所有已打开窗口（含最小化的程序窗口，可择一投屏）；`仅第二屏幕投屏`=仅物理主屏熄屏（跳过虚拟显示器），接收端仍显示整个屏幕。
 - 输出分辨率按「投屏源实际物理尺寸 + 系统 DPI 缩放比率 + 画质档位 + 接收端硬件能力」等比自适应（取偶数，不放大超过源尺寸）。清晰度优先自适应：先降帧率（30→24→20→15）保住画面锐度，分辨率倍率下限受硬件档位限制（0.70~0.80），H.264/MJPEG 码率按 `宽×高×帧率×bpp` 动态维持（高配 0.14 / 中配 0.12 / 基础 0.10 bpp），MJPEG 质量不低于 72，避免画面发糊。
 - 「仅第二屏幕投屏」通过 `SC_MONITORPOWER` 真实关闭电脑显示器电源；接收端触摸全部经 `SendInput` 注入并携带 `TouchMagic` 标记，全局低层键鼠钩子据此区分「触摸回传」与「电脑本机键鼠硬件」：触摸后合并补发熄屏指令（120ms 节流，不唤醒、不闪屏），仅真实键鼠硬件唤醒并在 30 秒无操作后自动重新熄屏；显卡断电导致采集全黑时复用最近有效画面编码发送，避免接收端闪黑，绝不因黑帧唤醒屏幕。电脑端可按 `Ctrl+Alt+Shift+D` 退出并恢复显示。
 
@@ -105,10 +107,11 @@
 {"cmd":"pong","t":1710000000000}
 ```
 
-**画质切换（双向）**
+**画质/帧率切换（双向）**
 ```json
-{"cmd":"set_quality","codec":"h264","width":1920,"height":1080,"fps":30,"bitrate":4000000}
+{"cmd":"set_quality","quality":3,"fps":30,"adaptive":false}
 ```
+任一端修改画质档位或帧率都会即时下发 `set_quality`，另一端更新本地设置与下拉框并重建编码器，不回发避免循环；`quality` 0..5 与 `fps`（0/15/20/24/30/60）的取值与 `hello` 一致。兼容旧版仅带 `width`/`height` 的 `set_quality`。
 
 **触摸输入（iPad → Windows）** —— 坐标为相对屏幕的归一化值 0..1
 ```json

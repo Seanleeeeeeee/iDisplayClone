@@ -37,24 +37,25 @@ def main():
     hello = {
         'cmd': 'hello', 'device': 'iPad Pro', 'os': '8.4.1',
         'screenW': 2048, 'screenH': 1536, 'codecs': ['h264', 'mjpeg'],
-        'transport': 'wired', 'token': ''
+        'transport': 'wired', 'quality': 3, 'fps': 30, 'token': ''
     }
     payload = json.dumps(hello, separators=(',', ':')).encode()
     frame = build_header(1, 0x10, 0, 1710000000000, 0, len(payload)) + payload
     ph = parse_header(frame)
     body = json.loads(frame[HDR:HDR + ph['plen']])
-    assert body == hello
-    print('[OK] hello 控制消息 JSON 往返一致'); ok += 1
+    assert body == hello and body['quality'] == 3 and body['fps'] == 30
+    print('[OK] hello 控制消息 JSON 往返一致（含画质/帧率）'); ok += 1
 
     # 4) hello_ack 数值字段
     ack = {'cmd': 'hello_ack', 'ok': True, 'codec': 'H.264', 'width': 1920,
-           'height': 1080, 'fps': 30, 'bitrate': 5000000, 'session': 'a1b2c3d4'}
+           'height': 1080, 'fps': 30, 'bitrate': 5000000, 'quality': 3, 'session': 'a1b2c3d4'}
     ack_payload = json.dumps(ack).encode()
     af = build_header(1, 0x10, 0, 0, 0, len(ack_payload)) + ack_payload
     ap = parse_header(af)
     ab = json.loads(af[HDR:HDR + ap['plen']])
     assert ab['codec'] == 'H.264' and ab['width'] == 1920 and ab['bitrate'] == 5000000
-    print('[OK] hello_ack 数值/布尔字段一致'); ok += 1
+    assert ab['quality'] == 3
+    print('[OK] hello_ack 数值/布尔字段一致（含画质档位）'); ok += 1
 
     # 5) 触摸输入消息
     inp = {'cmd': 'input', 'x': 0.52, 'y': 0.31, 'action': 'down',
@@ -110,6 +111,18 @@ def main():
     peer = {'m': 'peer', 'v': 1, 'name': 'iPad', 'os': '8.4.1', 'mode': 'wireless', 'tcp': 8900}
     assert peer['tcp'] == 8900 and peer['m'] == 'peer'
     print('[OK] 双向发现 peer 广播（含主动连接端口）'); ok += 1
+
+    # 11) 双端实时画质/帧率同步（set_quality）
+    quality_options = [0, 1, 2, 3, 4, 5]
+    fps_values = [0, 15, 20, 24, 30, 60]
+    for q, f in zip(quality_options, fps_values):
+        sq = {'cmd': 'set_quality', 'quality': q, 'fps': f, 'adaptive': (q == 0 or f == 0)}
+        sp = json.dumps(sq, separators=(',', ':')).encode()
+        sf = build_header(1, 0x10, 0, 0, 0, len(sp)) + sp
+        sh = parse_header(sf)
+        sb = json.loads(sf[HDR:HDR + sh['plen']])
+        assert sb['quality'] == q and sb['fps'] == f
+    print('[OK] set_quality 双端画质/帧率 6 档同步一致'); ok += 1
 
     print(f'\n全部 {ok} 项协议自检通过。')
     return 0

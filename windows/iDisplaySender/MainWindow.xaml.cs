@@ -27,6 +27,7 @@ namespace iDisplaySender
         private DispatcherTimer _deviceSweepTimer;
         private string _manualIp = "";
         private bool _initialized; // InitializeComponent 期间屏蔽设置事件，避免 _settings 未就绪时空引用
+        private bool _syncingSettings; // 由接收端同步设置到 UI 时避免回写循环
         private bool _waitingForDevice;
         private PeerDevice _usbPeer; // usbmux 自动识别的 USB 设备（不经过 UDP 发现）
         private string _currentTransport = "wireless";
@@ -67,6 +68,7 @@ namespace iDisplaySender
             _server.OnSessionInfo += OnSessionInfo;
             _server.OnUsbDevice += OnUsbDevice;
             _server.OnTransport += OnTransport;
+            _server.OnRemoteQuality += OnRemoteQuality;
             _server.Start();
 
             _discovery = new DeviceDiscovery(_settings, Environment.OSVersion.VersionString);
@@ -90,27 +92,54 @@ namespace iDisplaySender
         // ---------- 外观主题 ----------
         private void LoadSettingsToUi()
         {
-            ThemeCombo.SelectedIndex = ThemeIndex(_settings.Theme);
-            CodecCombo.SelectedIndex = (int)_settings.Codec;
-            QualityCombo.SelectedIndex = (int)_settings.Quality;
-            FpsCombo.SelectedIndex = FpsIndex(_settings.Fps);
-            CursorCheck.IsChecked = _settings.ShowCursor;
-            AllowInputCheck.IsChecked = _settings.AllowInput;
-            ReconnectCheck.IsChecked = _settings.AutoReconnect;
-            AudioCheck.IsChecked = _settings.EnableAudio;
-            ManualIpBox.Text = _settings.LastTargetIp;
+            _syncingSettings = true;
+            try
+            {
+                ThemeCombo.SelectedIndex = ThemeIndex(_settings.Theme);
+                CodecCombo.SelectedIndex = (int)_settings.Codec;
+                QualityCombo.SelectedIndex = (int)_settings.Quality;
+                FpsCombo.SelectedIndex = AppSettings.FpsToIndex(_settings.Fps);
+                CursorCheck.IsChecked = _settings.ShowCursor;
+                AllowInputCheck.IsChecked = _settings.AllowInput;
+                ReconnectCheck.IsChecked = _settings.AutoReconnect;
+                AudioCheck.IsChecked = _settings.EnableAudio;
+                ManualIpBox.Text = _settings.LastTargetIp;
 
-            CaptureSourceCombo.SelectedIndex = (int)_settings.CaptureSource;
+                CaptureSourceCombo.SelectedIndex = (int)_settings.CaptureSource;
 
-            bool wired = _settings.ConnectMode == ConnectionMode.WiredDirect;
-            WiredRadio.IsChecked = wired;
-            WirelessRadio.IsChecked = !wired;
-            ApplyConnectModeUi();
+                bool wired = _settings.ConnectMode == ConnectionMode.WiredDirect;
+                WiredRadio.IsChecked = wired;
+                WirelessRadio.IsChecked = !wired;
+                ApplyConnectModeUi();
 
-            RefreshCaptureTargets();
-            UpdateCaptureInfo();
-            UpdateAdaptiveBadge();
-            UpdateAudioInfo();
+                RefreshCaptureTargets();
+                UpdateCaptureInfo();
+                UpdateAdaptiveBadge();
+                UpdateAudioInfo();
+            }
+            finally { _syncingSettings = false; }
+        }
+
+        /// <summary>接收端改动画质/帧率后同步下拉框，不触发回写。</summary>
+        private void SyncQualityFpsToUi()
+        {
+            _syncingSettings = true;
+            try
+            {
+                QualityCombo.SelectedIndex = Math.Max(0, Math.Min(5, (int)_settings.Quality));
+                FpsCombo.SelectedIndex = AppSettings.FpsToIndex(_settings.Fps);
+                UpdateAdaptiveBadge();
+            }
+            finally { _syncingSettings = false; }
+        }
+
+        private void OnRemoteQuality(int quality, int fps)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                SyncQualityFpsToUi();
+                OnLog("已同步接收端画质/帧率: " + QualityCombo.Text + " · " + FpsCombo.Text);
+            });
         }
 
         private static int ThemeIndex(ThemeMode mode)
@@ -187,6 +216,7 @@ namespace iDisplaySender
                 VirtualDisplayManager.EnsureKeepAlive();
             UsbDeviceMonitor.Instance.CheckChanges();
             DateTime now = DateTime.UtcNow;
+            bool changed = false;
             lock (_devicesLock)
             {
                 if (_usbPeer != null) _usbPeer.LastSeen = now;
@@ -194,7 +224,10 @@ namespace iDisplaySender
                 {
                     if (_allDevices[i] == _usbPeer) continue;
                     if (!_allDevices[i].IsManual && (now - _allDevices[i].LastSeen).TotalSeconds > 9)
+                    {
                         _allDevices.RemoveAt(i);
+                        changed = true;
+                    }
                 }
             }
             if (!string.IsNullOrEmpty(_manualIp) && !ContainsIp(_allDevices, _manualIp))
@@ -208,8 +241,14 @@ namespace iDisplaySender
                     IsManual = true,
                     LastSeen = now
                 });
+                changed = true;
             }
-            Dispatcher.Invoke(() => { RefreshVisibleDevices(); UpdateConnectionHint(); });
+            Dispatcher.Invoke(() =>
+            {
+                // 仅在列表成员实际变化时刷新，避免每秒 Clear/Add 导致频闪与选中项丢失
+                if (changed) RefreshVisibleDevices();
+                UpdateConnectionHint();
+            });
         }
 
         private void OnUsbChanged(string action)
@@ -308,50 +347,107 @@ namespace iDisplaySender
 
         private void OnPeerFound(string name, string ip, string os, string mode, int tcpPort)
         {
+            if (string.IsNullOrEmpty(ip)) return;
             Dispatcher.Invoke(() =>
             {
                 bool wiredMode = _settings.ConnectMode == ConnectionMode.WiredDirect;
                 bool isWired = wiredMode &&
                                (string.Equals(mode, "wired", StringComparison.OrdinalIgnoreCase) ||
                                 string.Equals(mode, "usb", StringComparison.OrdinalIgnoreCase));
-                bool isNew = !ContainsIp(_allDevices, ip);
-                if (isWired && isNew)
-                    OnLog("USB 网络识别到接收端: " + (string.IsNullOrEmpty(name) ? "iPhone/iPad" : name) + " (" + ip + ")");
-                if (!isNew) return;
-                _allDevices.Add(new PeerDevice
+                string newName = string.IsNullOrEmpty(name) ? "iPhone/iPad" : name;
+                string newOs = string.IsNullOrEmpty(os) ? "iOS/iPadOS" : ("iOS " + os);
+                int newPort = tcpPort > 0 ? tcpPort : Protocol.TcpPort;
+                string newSource = isWired ? "USB" : "无线";
+                bool changed = false;
+                lock (_devicesLock)
                 {
-                    Name = string.IsNullOrEmpty(name) ? "iPhone/iPad" : name,
-                    Ip = ip,
-                    Os = string.IsNullOrEmpty(os) ? "iOS/iPadOS" : ("iOS " + os),
-                    Port = tcpPort > 0 ? tcpPort : Protocol.TcpPort,
-                    Source = isWired ? "USB" : "无线",
-                    IsUsb = isWired,
-                    LastSeen = DateTime.UtcNow
-                });
-                RefreshVisibleDevices();
+                    PeerDevice existing = null;
+                    foreach (PeerDevice d in _allDevices)
+                    {
+                        if (d.Ip == ip && !d.IsManual && d != _usbPeer) { existing = d; break; }
+                    }
+                    if (existing != null)
+                    {
+                        // 心跳只刷新活跃时间，绝不移除再重建，避免列表频闪与选中项丢失
+                        existing.LastSeen = DateTime.UtcNow;
+                        if (existing.Name != newName || existing.Os != newOs || existing.Port != newPort ||
+                            existing.Source != newSource || existing.IsUsb != isWired)
+                        {
+                            existing.Name = newName;
+                            existing.Os = newOs;
+                            existing.Port = newPort;
+                            existing.Source = newSource;
+                            existing.IsUsb = isWired;
+                            changed = true;
+                        }
+                    }
+                    else if (!ContainsIp(_allDevices, ip))
+                    {
+                        _allDevices.Add(new PeerDevice
+                        {
+                            Name = newName,
+                            Ip = ip,
+                            Os = newOs,
+                            Port = newPort,
+                            Source = newSource,
+                            IsUsb = isWired,
+                            LastSeen = DateTime.UtcNow
+                        });
+                        if (isWired) OnLog("USB 网络识别到接收端: " + newName + " (" + ip + ")");
+                        changed = true;
+                    }
+                }
+                if (changed) RefreshVisibleDevices();
             });
         }
 
+        /// <summary>增量同步设备列表：复用现有对象、稳定排序并保留选中项，避免 Clear/Add 造成的频闪与无法选中。</summary>
         private void RefreshVisibleDevices()
         {
+            if (!Dispatcher.CheckAccess()) { Dispatcher.Invoke(new Action(RefreshVisibleDevices)); return; }
             bool wired = _settings != null && _settings.ConnectMode == ConnectionMode.WiredDirect;
+            List<PeerDevice> visible = new List<PeerDevice>();
             lock (_devicesLock)
             {
-                List<PeerDevice> visible = new List<PeerDevice>();
                 foreach (PeerDevice d in _allDevices)
                 {
-                    bool match;
-                    if (d.IsManual)
-                        match = true;
-                    else if (wired)
-                        match = d.Source == "USB" || d.Source == "有线";
-                    else
-                        match = d.Source != "USB" && d.Source != "有线";
+                    bool match = d.IsManual || (wired
+                        ? (d.Source == "USB" || d.Source == "有线")
+                        : (d.Source != "USB" && d.Source != "有线"));
                     if (match) visible.Add(d);
                 }
-                _devices.Clear();
-                foreach (PeerDevice d in visible) _devices.Add(d);
             }
+            visible.Sort(delegate(PeerDevice a, PeerDevice b)
+            {
+                int c = string.Compare(a.Source, b.Source, StringComparison.Ordinal);
+                if (c != 0) return c;
+                c = string.Compare(a.Ip, b.Ip, StringComparison.Ordinal);
+                return c != 0 ? c : string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+            });
+
+            PeerDevice selected = DeviceList.SelectedItem as PeerDevice;
+            for (int i = _devices.Count - 1; i >= 0; i--)
+                if (!visible.Contains(_devices[i])) _devices.RemoveAt(i);
+            for (int i = 0; i < visible.Count; i++)
+            {
+                if (!_devices.Contains(visible[i])) _devices.Insert(i, visible[i]);
+                else if (!ReferenceEquals(_devices[i], visible[i]))
+                    _devices.Move(i, _devices.IndexOf(visible[i]));
+            }
+
+            if (selected != null && _devices.Contains(selected))
+            {
+                if (!ReferenceEquals(DeviceList.SelectedItem, selected)) DeviceList.SelectedItem = selected;
+            }
+            else if (_devices.Count > 0)
+            {
+                if (DeviceList.SelectedIndex < 0) DeviceList.SelectedIndex = 0;
+            }
+            else DeviceList.SelectedItem = null;
+
+            PeerDevice active = DeviceList.SelectedItem as PeerDevice;
+            if (ConnectDeviceBtn != null) ConnectDeviceBtn.IsEnabled = active != null;
+            if (TargetInfo != null && active != null) TargetInfo.Text = "目标: " + active.Name + " (" + active.Ip + ")";
             NoDevicesText.Visibility = _devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -370,6 +466,14 @@ namespace iDisplaySender
 
         private void DeviceList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
         {
+            DependencyObject hit = e.OriginalSource as DependencyObject;
+            while (hit != null && !(hit is ListBoxItem)) hit = VisualTreeHelper.GetParent(hit);
+            ListBoxItem container = hit as ListBoxItem;
+            if (container != null)
+            {
+                object data = DeviceList.ItemContainerGenerator.ItemFromContainer(container);
+                if (data is PeerDevice) DeviceList.SelectedItem = data;
+            }
             ConnectDevice_Click(sender, new RoutedEventArgs());
         }
 
@@ -377,6 +481,11 @@ namespace iDisplaySender
         private void ConnectDevice_Click(object sender, RoutedEventArgs e)
         {
             PeerDevice d = DeviceList.SelectedItem as PeerDevice;
+            if (d == null && _devices.Count > 0)
+            {
+                d = _devices[0];
+                DeviceList.SelectedItem = d;
+            }
             if (d == null || _server == null) { OnLog("请先在列表中选中一台 iPhone/iPad 设备"); return; }
             if (_server.ConnectToPeer(d))
                 OnLog("已向 " + d.Name + " 发起投屏请求（" + (d.IsUsb ? "USB 直连" : d.Ip + ":" + (d.Port > 0 ? d.Port : _settings.TcpPort)) + "）");
@@ -437,8 +546,7 @@ namespace iDisplaySender
             if (HintText == null || _settings == null) return;
             bool wired = _settings.ConnectMode == ConnectionMode.WiredDirect;
             bool running = _server != null && _server.IsConnected;
-            if (TransportBadgeText != null)
-                TransportBadgeText.Text = wired ? "有线连接" : "无线连接";
+            SetText(TransportBadgeText, wired ? "有线连接" : "无线连接");
 
             if (running)
             {
@@ -448,27 +556,32 @@ namespace iDisplaySender
                 string mode = _settings.CaptureSource == CaptureMode.SecondScreenOnly
                     ? "主屏已熄屏，接收端触控/外接键鼠不唤醒；仅电脑本机键鼠唤醒，Ctrl+Alt+Shift+D 退出"
                     : "投屏中，可在 iPhone/iPad 上全屏观看与控制";
-                HintText.Text = link + "\n" + mode;
+                SetText(HintText, link + "\n" + mode);
                 return;
             }
             if (_server != null && _server.AutoConnectSuppressed)
             {
-                HintText.Text = wired
+                SetText(HintText, wired
                     ? "已手动断开，自动重连已暂停（不重新拉起投屏）\n重新插拔 USB 数据线或切换连接模式可再次自动投屏"
-                    : "已手动断开，自动重连已暂停\n在 iPhone/iPad 重新选择电脑即可再次连接";
+                    : "已手动断开，自动重连已暂停\n在 iPhone/iPad 重新选择电脑即可再次连接");
                 return;
             }
             if (wired)
             {
-                HintText.Text = "有线连接：USB 数据线连接并信任此电脑\n双方先在列表读取到设备，再由您点击设备发起投屏\n（不自动开始投屏；iPad 也可点击本电脑发起）";
+                SetText(HintText, "有线连接：USB 数据线连接并信任此电脑\n双方先在列表读取到设备，再由您点击设备发起投屏\n（不自动开始投屏；iPad 也可点击本电脑发起）");
             }
             else
             {
                 List<string> ips = LocalIpAddresses();
                 string first = ips.Count > 0 ? ips[0] : "本机 IP";
-                HintText.Text = "无线连接：先读取设备列表，点击设备发起投屏；iPad 端也可点击本电脑发起\n" +
-                                "非同一 WiFi 请在 iPad 点「输入 IP」填写 " + first + ":" + _settings.TcpPort;
+                SetText(HintText, "无线连接：先读取设备列表，点击设备发起投屏；iPad 端也可点击本电脑发起\n" +
+                                  "非同一 WiFi 请在 iPad 点「输入 IP」填写 " + first + ":" + _settings.TcpPort);
             }
+        }
+
+        private static void SetText(TextBlock block, string text)
+        {
+            if (block != null && block.Text != text) block.Text = text;
         }
 
         private static List<string> LocalIpAddresses()
@@ -682,33 +795,32 @@ namespace iDisplaySender
         }
 
         // ---------- 画质 / 帧率 / 更多设置 ----------
-        private static int FpsIndex(int fps)
-        {
-            if (fps <= 0) return 1;
-            switch (fps) { case 15: return 2; case 20: return 3; case 24: return 4; case 60: return 5; default: return 0; }
-        }
-        private static int FpsFromIndex(int idx)
-        {
-            switch (idx) { case 1: return 0; case 2: return 15; case 3: return 20; case 4: return 24; case 5: return 60; default: return 30; }
-        }
-
         private void QualityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (!_initialized || _settings == null) return;
+            if (!_initialized || _syncingSettings || _settings == null) return;
             if (QualityCombo.SelectedIndex < 0) return;
             _settings.ApplyPreset((QualityPreset)QualityCombo.SelectedIndex);
             _settings.Save();
             UpdateAdaptiveBadge();
-            if (_server != null && _server.IsConnected) OnLog("画质变更将在下次连接/切换后生效");
+            if (_server != null && _server.IsConnected)
+            {
+                _server.SendQualityToPeer();
+                OnLog("画质已切换: " + QualityCombo.Text + "（已同步接收端）");
+            }
         }
 
         private void FpsCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (!_initialized || _settings == null) return;
+            if (!_initialized || _syncingSettings || _settings == null) return;
             if (FpsCombo.SelectedIndex < 0) return;
-            _settings.Fps = FpsFromIndex(FpsCombo.SelectedIndex);
+            _settings.Fps = AppSettings.FpsFromIndex(FpsCombo.SelectedIndex);
             _settings.Save();
             UpdateAdaptiveBadge();
+            if (_server != null && _server.IsConnected)
+            {
+                _server.SendQualityToPeer();
+                OnLog("帧率已切换: " + FpsCombo.Text + "（已同步接收端）");
+            }
         }
 
         private void UpdateAdaptiveBadge()

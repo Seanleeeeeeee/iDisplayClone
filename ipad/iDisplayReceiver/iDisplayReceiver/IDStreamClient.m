@@ -3,6 +3,7 @@
 //
 
 #import "IDStreamClient.h"
+#import "IDSettings.h"
 #import <UIKit/UIKit.h>
 #import <sys/socket.h>
 #import <netinet/in.h>
@@ -36,6 +37,8 @@
     BOOL _adaptive;
     BOOL _inputEnabled;
     NSString *_notice;
+    NSInteger _activeQuality;
+    NSInteger _activeFps;
 }
 @end
 
@@ -53,6 +56,9 @@
         _audioChannels = 1;
         _closedByServer = NO;
         _inputEnabled = YES;
+        IDSettings *s = [IDSettings shared];
+        _activeQuality = s.quality;
+        _activeFps = s.fps;
     }
     return self;
 }
@@ -64,6 +70,8 @@
 - (BOOL)adaptive { return _adaptive; }
 - (BOOL)inputEnabled { return _inputEnabled; }
 - (NSString *)notice { return _notice; }
+- (NSInteger)activeQuality { return _activeQuality; }
+- (NSInteger)activeFps { return _activeFps; }
 
 #pragma mark - 连接生命周期
 
@@ -278,6 +286,8 @@
         _serverMode = msg[@"mode"] ?: @"仅电脑屏幕";
         _adaptive = msg[@"adaptive"] ? [msg[@"adaptive"] boolValue] : NO;
         _inputEnabled = msg[@"input"] ? [msg[@"input"] boolValue] : YES;
+        if (msg[@"quality"]) _activeQuality = [msg[@"quality"] integerValue];
+        if (msg[@"fps"]) _activeFps = [msg[@"fps"] integerValue];
         _notice = msg[@"msg"] ?: nil;
         [self emitStatus:[NSString stringWithFormat:@"投屏中 %@ %dx%d%@%@", codec, w, h,
                           audio ? @" · 声音" : @"", _inputEnabled ? @"" : @" · 仅观看"]];
@@ -292,6 +302,23 @@
         _inputEnabled = msg[@"input"] ? [msg[@"input"] boolValue] : YES;
         if ([self.delegate respondsToSelector:@selector(streamClient:didChangeInputEnabled:)])
             [self.delegate streamClient:self didChangeInputEnabled:_inputEnabled];
+    } else if ([cmd isEqualToString:@"set_quality"]) {
+        // 发射端改动画质/帧率：更新本地设置与状态，不回发避免循环
+        IDSettings *s = [IDSettings shared];
+        BOOL changed = NO;
+        if (msg[@"quality"]) {
+            NSInteger q = [msg[@"quality"] integerValue];
+            if (q >= 0 && q <= 5) { s.quality = q; _activeQuality = q; changed = YES; }
+        }
+        if (msg[@"fps"]) {
+            NSInteger f = [msg[@"fps"] integerValue];
+            if ([[IDSettings fpsValues] containsObject:@(f)]) { s.fps = f; _activeFps = f; changed = YES; }
+        }
+        if (changed) {
+            [s save];
+            if ([self.delegate respondsToSelector:@selector(streamClient:didChangeQuality:fps:)])
+                [self.delegate streamClient:self didChangeQuality:s.quality fps:s.fps];
+        }
     } else if ([cmd isEqualToString:@"bye"]) {
         [self emitStatus:@"对端已停止投屏"];
         _closedByServer = YES;
@@ -314,6 +341,17 @@
         @"cmd": @"input", @"x": @(x), @"y": @(y), @"action": action,
         @"buttons": @1, @"dx": @(dx), @"dy": @(dy)
     }];
+}
+
+- (void)sendQuality:(NSInteger)quality fps:(NSInteger)fps {
+    IDSettings *s = [IDSettings shared];
+    s.quality = quality;
+    s.fps = fps;
+    [s save];
+    _activeQuality = quality;
+    _activeFps = fps;
+    [self sendControl:@{ @"cmd": @"set_quality", @"t": @([IDProtocol nowMs]),
+                         @"quality": @(quality), @"fps": @(fps) }];
 }
 
 - (void)writeRaw:(NSData *)data {
