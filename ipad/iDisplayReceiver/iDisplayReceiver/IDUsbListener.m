@@ -97,8 +97,8 @@
             if (!_running) { close(cfd); break; }
             int accepted = cfd;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if ([self.delegate respondsToSelector:@selector(usbListenerDidAcceptSocket:)])
-                    [self.delegate usbListenerDidAcceptSocket:accepted];
+                if ([self.delegate respondsToSelector:@selector(usbListener:didAcceptSocket:)])
+                    [self.delegate usbListener:self didAcceptSocket:accepted];
                 else
                     close(accepted);
             });

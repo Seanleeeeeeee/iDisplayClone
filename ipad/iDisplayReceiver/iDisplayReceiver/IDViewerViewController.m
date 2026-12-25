@@ -138,7 +138,8 @@
     NSString *deviceName = [[UIDevice currentDevice] name] ?: @"iPad";
     NSString *os = [NSString stringWithFormat:@"%@", [UIDevice currentDevice].systemVersion];
     if (_usbSocket >= 0) {
-        [_client startWithConnectedSocket:_usbSocket deviceName:deviceName os:os transport:@"wired"];
+        [_client startWithConnectedSocket:_usbSocket deviceName:deviceName os:os
+                                transport:_client.transport];
         _usbSocket = -1;
     } else {
         [_client connectToHost:_host.ip port:_host.tcpPort deviceName:deviceName os:os];

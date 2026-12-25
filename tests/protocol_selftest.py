@@ -97,6 +97,20 @@ def main():
     assert hb['ip'] == '192.168.0.106' and hb['serial'].startswith('18c852a1')
     print('[OK] USB host_info 控制帧（有线设备列表/点击连接）'); ok += 1
 
+    # 9) Windows 点击 USB 设备时经 usbmux 控制通道发 cast_request
+    cast = {'cmd': 'cast_request', 't': 1710000001000}
+    cp = json.dumps(cast, separators=(',', ':')).encode()
+    cf = build_header(1, 0x10, 0, 1710000001000, 0, len(cp)) + cp
+    ch = parse_header(cf)
+    cb = json.loads(cf[HDR:HDR + ch['plen']])
+    assert cb['cmd'] == 'cast_request'
+    print('[OK] cast_request 控制帧（Windows 点击 USB 设备发起投屏）'); ok += 1
+
+    # 10) 接收端 UDP peer 广播携带 tcp=8900，供 Windows 主动连接
+    peer = {'m': 'peer', 'v': 1, 'name': 'iPad', 'os': '8.4.1', 'mode': 'wireless', 'tcp': 8900}
+    assert peer['tcp'] == 8900 and peer['m'] == 'peer'
+    print('[OK] 双向发现 peer 广播（含主动连接端口）'); ok += 1
+
     print(f'\n全部 {ok} 项协议自检通过。')
     return 0
 

@@ -133,10 +133,12 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <ListBox x:Name="DeviceList" Background="Transparent" BorderThickness="0"
                                  Foreground="{DynamicResource TextBrush}"
-                                 SelectionChanged="DeviceList_SelectionChanged">
+                                 SelectionChanged="DeviceList_SelectionChanged"
+                                 MouseDoubleClick="DeviceList_MouseDoubleClick">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Border Background="{DynamicResource CardBrush}" CornerRadius="6" Padding="8,6" Margin="0,2">
@@ -164,7 +166,7 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
 
-                        <TextBlock x:Name="NoDevicesText" Text="暂未发现设备&#x0a;在 iPhone/iPad 打开接收端并选择对应连接模式"
+                        <TextBlock x:Name="NoDevicesText" Text="暂未发现设备&#x0a;在 iPhone/iPad 打开接收端并选择对应连接模式&#x0a;发现后点击设备发起投屏"
                                    Foreground="{DynamicResource MutedBrush}" FontSize="11" TextWrapping="Wrap"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                                    IsHitTestVisible="False"/>
@@ -175,7 +177,7 @@
                                 <StackPanel>
                                     <TextBlock x:Name="UsbStatusText" Text="等待 USB 数据线连接..."
                                                Foreground="{DynamicResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/>
-                                    <TextBlock Text="插入 USB 数据线并信任此电脑，设备端「有线连接」列表即显示本电脑，点击即可投屏；开启自动重连可插线即投屏，无需输入 IP。"
+                                    <TextBlock Text="插入 USB 数据线并信任此电脑，两端列表读取到设备后，由您在任一端点击设备发起投屏；无需输入 IP。"
                                                Foreground="{DynamicResource MutedBrush}" FontSize="10"
                                                TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
@@ -192,6 +194,10 @@
                                 <Button Grid.Column="1" Content="添加" Click="AddManual_Click" Margin="6,0,0,0"/>
                             </Grid>
                         </StackPanel>
+
+                        <Button x:Name="ConnectDeviceBtn" Grid.Row="2" Content="连接选中设备"
+                                Click="ConnectDevice_Click" IsEnabled="False" Margin="0,8,0,0" Padding="8,6"
+                                ToolTip="选中设备后点击发起投屏；也可双击设备项"/>
                     </Grid>
                 </Grid>
             </Border>

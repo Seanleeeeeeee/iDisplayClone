@@ -31,7 +31,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
 @interface IDDevicesViewController () <IDUsbListenerDelegate> {
     IDDiscovery *_discovery;
-    IDUsbListener *_usbListener;
+    IDUsbListener *_usbListener;       // 8901：Windows usbmux 有线通道
+    IDUsbListener *_wirelessListener;  // 8900：Windows 点击设备主动发起的无线连接
     NSMutableArray *_hosts;
     UIAlertView *_manualAlert;
     IDConnMode _connMode;
@@ -50,6 +51,10 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
         _discovery = [[IDDiscovery alloc] init];
         _usbListener = [[IDUsbListener alloc] init];
         _usbListener.delegate = self;
+        _usbListener.tag = 1;
+        _wirelessListener = [[IDUsbListener alloc] init];
+        _wirelessListener.delegate = self;
+        _wirelessListener.tag = 2;
         _hosts = [NSMutableArray array];
         _usbPending = [NSMutableDictionary dictionary];
         _usbLock = [[NSLock alloc] init];
@@ -115,14 +120,16 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     _discovery.delegate = self;
     _discovery.broadcastMode = @"wireless";
     [_discovery start];
-    // USB 直连监听：Windows 通过 Apple usbmux 转发到本地 8901 端口，
-    // 插上数据线并信任后即可自动投屏，不依赖 USB 网络共享或 IP。
+    // 8901：Windows 通过 Apple usbmux 转发的有线控制通道（先显示电脑，点击后投屏）
     [_usbListener startOnPort:8901];
+    // 8900：Windows 在设备列表点击本 iPad 时主动连入，双向互通
+    [_wirelessListener startOnPort:ID_TCP_PORT];
 }
 
 - (void)dealloc {
     [_discovery stop];
     [_usbListener stop];
+    [_wirelessListener stop];
 }
 
 #pragma mark - 连接模式
@@ -149,17 +156,29 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
 
 - (void)updateHeaderText {
     if (_connMode == IDConnModeWireless) {
-        _headerLabel.text = @"无线连接：同一网络自动发现电脑；不同网络可点右上角输入电脑 IP。";
+        _headerLabel.text = @"无线连接：先读取电脑列表，点击设备发起投屏；跨网段可点右上角输入电脑 IP。";
     } else {
-        _headerLabel.text = @"有线连接：USB 数据线连接并信任此电脑后，下方自动显示电脑，点击即可投屏；勾选自动重连可免点击。";
+        _headerLabel.text = @"有线连接：USB 数据线连接并信任此电脑后，下方显示电脑，点击设备发起投屏。";
     }
 }
 
-#pragma mark - USB 直连（usbmux）
+#pragma mark - 双向连接接入（usbmux 有线 / Windows 主动无线）
 
-- (void)usbListenerDidAcceptSocket:(int)fd {
+- (void)usbListener:(IDUsbListener *)listener didAcceptSocket:(int)fd {
     if (self.navigationController.topViewController != self) {
         close(fd);
+        return;
+    }
+    if (listener == _wirelessListener) {
+        // Windows 在设备列表点击本 iPad 后主动连入：立即进入投屏并发送 hello
+        IDHost *host = [[IDHost alloc] init];
+        host.name = @"Windows 主动连接";
+        host.ip = @"Windows";
+        host.tcpPort = ID_TCP_PORT;
+        host.source = @"lan";
+        host.transport = @"wireless";
+        host.hostDesc = @"由电脑端点击设备发起";
+        [self openViewerWithHost:host usbSocket:fd wireless:YES];
         return;
     }
     [self performSelectorInBackground:@selector(handleUsbSocket:) withObject:[NSNumber numberWithInt:fd]];
@@ -221,9 +240,9 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
                 ? [NSString stringWithFormat:@"USB 直连 · %@",
                    [serial substringToIndex:MIN((NSUInteger)10, serial.length)]]
                 : @"USB 数据线直连";
-            BOOL autoStart = info ? [[info objectForKey:@"auto"] boolValue] : YES;
+            BOOL autoStart = info ? [[info objectForKey:@"auto"] boolValue] : NO;
             if (autoStart && _connMode == IDConnModeWired) {
-                [self openViewerWithHost:host usbSocket:fd];
+                [self openViewerWithHost:host usbSocket:fd wireless:NO];
             } else {
                 IDUsbPending *pending = [[IDUsbPending alloc] init];
                 pending.fd = fd;
@@ -272,6 +291,18 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
                         NSData *pong = [IDProtocol frameWithControl:@{ @"cmd": @"pong", @"t": @([IDProtocol nowMs]) }
                                                            frameId:0];
                         send(pending.fd, pong.bytes, pong.length, 0);
+                    } else if ([cmd isEqualToString:@"cast_request"]) {
+                        // Windows 端用户在设备列表点击了本 iPad：移交 socket 立即开始投屏
+                        pending.consumed = YES;
+                        int fd = pending.fd;
+                        IDHost *host = pending.host;
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (self.navigationController.topViewController == self)
+                                [self openViewerWithHost:host usbSocket:fd wireless:NO];
+                            else
+                                close(fd);
+                        });
+                        return;
                     } else if ([cmd isEqualToString:@"bye"]) {
                         pending.consumed = YES;
                     }
@@ -298,8 +329,8 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     }
 }
 
-- (void)openViewerWithHost:(IDHost *)host usbSocket:(int)fd {
-    host.transport = @"wired";
+- (void)openViewerWithHost:(IDHost *)host usbSocket:(int)fd wireless:(BOOL)wireless {
+    host.transport = wireless ? @"wireless" : @"wired";
     IDViewerViewController *viewer = [[IDViewerViewController alloc] initWithHost:host usbSocket:fd];
     [self.navigationController pushViewController:viewer animated:YES];
 }
@@ -320,11 +351,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
     [_hosts addObject:host];
     [self.tableView reloadData];
 
-    // 有线模式：Windows 检测到 USB 数据线且 USB 网络就绪后自动进入投屏，无需输入 IP 或点选设备
-    if (_connMode == IDConnModeWired && host.usbReady && [host.source isEqualToString:@"usb"] &&
-        self.navigationController.topViewController == self) {
-        [self openViewerWithHost:host];
-    }
+    // 仅登记到设备列表，不自动开始投屏：由用户点击设备决定连接时机与对象
 }
 
 - (void)discoveryDidFail:(NSString *)message {
@@ -404,7 +431,7 @@ typedef NS_ENUM(NSInteger, IDConnMode) {
         }
         [_usbLock unlock];
         if (pending && pending.fd >= 0) {
-            [self openViewerWithHost:host usbSocket:pending.fd];
+            [self openViewerWithHost:host usbSocket:pending.fd wireless:NO];
             return;
         }
     }

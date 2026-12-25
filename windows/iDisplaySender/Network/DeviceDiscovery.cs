@@ -23,8 +23,8 @@ namespace iDisplaySender
         private readonly string _hostDesc;
 
         public event Action<string> OnLog;
-        /// <summary>收到接收端广播：name, ip, os, mode(wireless/wired)。</summary>
-        public event Action<string, string, string, string> OnPeerFound;
+        /// <summary>收到接收端广播：name, ip, os, mode(wireless/wired), tcpPort。</summary>
+        public event Action<string, string, string, string, int> OnPeerFound;
 
         public DeviceDiscovery(AppSettings settings, string hostDescription)
         {
@@ -91,6 +91,21 @@ namespace iDisplaySender
             return sb.ToString();
         }
 
+        private static int ExtractJsonInt(string json, string key, int fallback)
+        {
+            if (string.IsNullOrEmpty(json)) return fallback;
+            string token = "\"" + key + "\"";
+            int p = json.IndexOf(token, StringComparison.Ordinal);
+            if (p < 0) return fallback;
+            p += token.Length;
+            while (p < json.Length && (json[p] == ' ' || json[p] == ':')) p++;
+            int start = p;
+            while (p < json.Length && json[p] >= '0' && json[p] <= '9') p++;
+            int val;
+            if (p > start && int.TryParse(json.Substring(start, p - start), out val)) return val;
+            return fallback;
+        }
+
         private static string Json(string s)
         {
             if (s == null) s = "";
@@ -137,9 +152,10 @@ namespace iDisplaySender
                         string name = ExtractJsonString(msg, "name");
                         string os = ExtractJsonString(msg, "os");
                         string mode = ExtractJsonString(msg, "mode");
+                        int port = ExtractJsonInt(msg, "tcp", Protocol.TcpPort);
                         if (string.IsNullOrEmpty(mode)) mode = "wireless";
-                        Action<string, string, string, string> h = OnPeerFound;
-                        if (h != null) h(name, remote.Address.ToString(), os, mode);
+                        Action<string, string, string, string, int> h = OnPeerFound;
+                        if (h != null) h(name, remote.Address.ToString(), os, mode, port);
                     }
                 }
                 catch (SocketException) { }

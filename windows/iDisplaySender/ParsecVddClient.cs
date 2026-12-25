@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -15,6 +16,7 @@ namespace iDisplaySender
     internal static class ParsecVddClient
     {
         private const uint VDD_IOCTL_ADD = 0x0022e004;
+        private const uint VDD_IOCTL_REMOVE = 0x0022a008;
         private const uint VDD_IOCTL_UPDATE = 0x0022a00c;
         private const uint VDD_IOCTL_VERSION = 0x0022e010;
 
@@ -25,6 +27,7 @@ namespace iDisplaySender
         private static IntPtr _handle = IntPtr.Zero;
         private static Thread _keepAlive;
         private static readonly object _lock = new object();
+        private static readonly List<int> _addedIndices = new List<int>();
 
         /// <summary>安装 Parsec VDD 驱动、插入一块虚拟显示器并启动保活线程。</summary>
         public static bool InstallAndActivate(string driverDir, Action<string> log, int clientW, int clientH)
@@ -109,6 +112,8 @@ namespace iDisplaySender
 
             lock (_lock)
             {
+                _addedIndices.Clear();
+                if (idx >= 0) _addedIndices.Add(idx);
                 if (_handle != IntPtr.Zero && _handle != new IntPtr(-1)) CloseHandle(_handle);
                 _handle = handle;
                 if (_keepAlive == null || !_keepAlive.IsAlive)
@@ -118,6 +123,32 @@ namespace iDisplaySender
                 }
             }
             return idx >= 0;
+        }
+
+        /// <summary>拔出 Parsec VDD 虚拟显示器并停止保活；切回「仅电脑屏幕」时必须调用。</summary>
+        public static void Deactivate(Action<string> log = null)
+        {
+            lock (_lock)
+            {
+                IntPtr h = _handle;
+                _handle = IntPtr.Zero; // 保活线程下一轮立即退出
+                _keepAlive = null;
+                if (h == IntPtr.Zero || h == new IntPtr(-1))
+                {
+                    _addedIndices.Clear();
+                    return;
+                }
+                foreach (int idx in _addedIndices)
+                {
+                    // 16-bit 大端索引，与官方 VddRemoveDisplay 一致
+                    byte[] data = new byte[] { (byte)((idx >> 8) & 0xFF), (byte)(idx & 0xFF) };
+                    IoControl(h, VDD_IOCTL_REMOVE, data, 2);
+                }
+                _addedIndices.Clear();
+                IoControl(h, VDD_IOCTL_UPDATE, null, 0);
+                CloseHandle(h);
+                if (log != null) log("已拔出 Parsec 虚拟扩展屏并停止保活");
+            }
         }
 
         private static void KeepAliveLoop()

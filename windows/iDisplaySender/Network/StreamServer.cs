@@ -101,6 +101,49 @@ namespace iDisplaySender
             _usbLastError = "";
         }
 
+        /// <summary>
+        /// Windows 端用户在设备列表点击设备后主动发起投屏：
+        /// - USB 设备：通过已建立的 usbmux 控制通道发 cast_request，接收端立即进入投屏；
+        /// - 无线设备：主动连接接收端监听的 TCP 端口（默认 8900），握手后由本机推流。
+        /// </summary>
+        public bool ConnectToPeer(PeerDevice peer)
+        {
+            if (peer == null || !_running) return false;
+            _suppressAutoConnect = true; // 用户已明确选择设备，暂停后台自动连接抢占
+            if (peer.IsUsb)
+            {
+                ClientSession s;
+                lock (_sessionLock) { s = _session; }
+                if (s == null || s.Transport != "usb" || s.Streaming) return false;
+                ControlMessage req = new ControlMessage();
+                req.Cmd = "cast_request";
+                req.T = Protocol.NowMs();
+                return s.SendControlFrame(req);
+            }
+            if (string.IsNullOrEmpty(peer.Ip) || peer.Ip.StartsWith("USB")) return false;
+            int port = peer.Port > 0 ? peer.Port : Protocol.TcpPort;
+            try
+            {
+                TcpClient client = new TcpClient();
+                IAsyncResult ar = client.BeginConnect(peer.Ip, port, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(3000, false) || !client.Connected)
+                {
+                    client.Close();
+                    Log("连接 " + peer.Ip + ":" + port + " 超时");
+                    return false;
+                }
+                client.EndConnect(ar);
+                Log("主动连接接收端 " + peer.Ip + ":" + port);
+                RegisterSession(client.Client, null, "wireless", peer.Name + " · " + peer.Ip);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("连接 " + peer.Ip + ":" + port + " 失败: " + ex.Message);
+                return false;
+            }
+        }
+
         private void FireUsbDevice(string serial, int deviceId, bool present)
         {
             Action<string, int, bool> h = OnUsbDevice;
@@ -206,7 +249,8 @@ namespace iDisplaySender
                                 hostInfo.Ip = LocalIpAddress();
                                 hostInfo.Port = _settings.TcpPort;
                                 hostInfo.Serial = serial;
-                                hostInfo.Auto = _settings.AutoReconnect;
+                                // 始终先显示列表由用户决定点击哪台设备；不自动开始投屏
+                                hostInfo.Auto = false;
                                 byte[] infoFrame = Protocol.BuildControlFrame(hostInfo, 0);
                                 if (extra != null && extra.Length > 0)
                                 {
@@ -357,6 +401,27 @@ namespace iDisplaySender
             public event Action OnDisconnected;
             public event Action OnStreaming; // 收到 hello、真正开始推流时触发
             public bool Connected { get { return _running; } }
+            public bool Streaming { get { return _helloReceived; } }
+            private volatile bool _helloReceived;
+
+            /// <summary>向已建立的控制通道发送控制消息（如 cast_request）。</summary>
+            public bool SendControlFrame(ControlMessage msg)
+            {
+                if (!_running) return false;
+                try
+                {
+                    byte[] payload = Protocol.SerializeControl(msg);
+                    byte[] header = Protocol.BuildHeader(Protocol.TypeControl, 0, Protocol.NowMs(), 0, payload.Length);
+                    lock (_streamLock)
+                    {
+                        _stream.Write(header, 0, header.Length);
+                        _stream.Write(payload, 0, payload.Length);
+                        _stream.Flush();
+                    }
+                    return true;
+                }
+                catch { return false; }
+            }
 
             public ClientSession(Socket socket, AppSettings settings, byte[] initialData,
                                  string transport, string peerLabel)
@@ -460,6 +525,7 @@ namespace iDisplaySender
                 {
                 if (msg.Cmd == "hello")
                 {
+                    _helloReceived = true;
                     _clientScreenW = Clamp(msg.ScreenW ?? 1920, 320, 7680);
                     _clientScreenH = Clamp(msg.ScreenH ?? 1080, 320, 4320);
                     _profile = DeviceProfile.FromHello(msg);

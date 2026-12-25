@@ -84,6 +84,7 @@ namespace iDisplaySender
             OnLog("服务已启动，等待 iPhone/iPad 接收端...");
             VirtualDisplayManager.EnsureFirewallRule(_settings.TcpPort);
             if (_settings.CaptureSource == CaptureMode.Extend) EnsureExtendDisplayAsync();
+            else RemoveExtendDisplayAsync();
         }
 
         // ---------- 外观主题 ----------
@@ -203,7 +204,7 @@ namespace iDisplaySender
                     Name = "手动设备",
                     Ip = _manualIp,
                     Os = "手动添加",
-                    Source = _settings.ConnectMode == ConnectionMode.WiredDirect ? "USB" : "手动",
+                    Source = "手动",
                     IsManual = true,
                     LastSeen = now
                 });
@@ -280,7 +281,9 @@ namespace iDisplaySender
                             Ip = "USB · " + shortId,
                             Os = "iOS/iPadOS · DeviceID=" + deviceId,
                             Source = "USB",
-                            IsManual = true,
+                            IsUsb = true,
+                            Port = Protocol.TcpPort,
+                            IsManual = false,
                             LastSeen = DateTime.UtcNow
                         };
                         _allDevices.Add(_usbPeer);
@@ -303,7 +306,7 @@ namespace iDisplaySender
             });
         }
 
-        private void OnPeerFound(string name, string ip, string os, string mode)
+        private void OnPeerFound(string name, string ip, string os, string mode, int tcpPort)
         {
             Dispatcher.Invoke(() =>
             {
@@ -313,14 +316,16 @@ namespace iDisplaySender
                                 string.Equals(mode, "usb", StringComparison.OrdinalIgnoreCase));
                 bool isNew = !ContainsIp(_allDevices, ip);
                 if (isWired && isNew)
-                    OnLog("USB 自动识别到投屏设备: " + (string.IsNullOrEmpty(name) ? "iPhone/iPad" : name) + " (" + ip + ")");
+                    OnLog("USB 网络识别到接收端: " + (string.IsNullOrEmpty(name) ? "iPhone/iPad" : name) + " (" + ip + ")");
                 if (!isNew) return;
                 _allDevices.Add(new PeerDevice
                 {
                     Name = string.IsNullOrEmpty(name) ? "iPhone/iPad" : name,
                     Ip = ip,
                     Os = string.IsNullOrEmpty(os) ? "iOS/iPadOS" : ("iOS " + os),
+                    Port = tcpPort > 0 ? tcpPort : Protocol.TcpPort,
                     Source = isWired ? "USB" : "无线",
+                    IsUsb = isWired,
                     LastSeen = DateTime.UtcNow
                 });
                 RefreshVisibleDevices();
@@ -359,7 +364,24 @@ namespace iDisplaySender
         private void DeviceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             PeerDevice d = DeviceList.SelectedItem as PeerDevice;
-            if (d != null) TargetInfo.Text = "目标: " + d.Ip;
+            if (d != null) TargetInfo.Text = "目标: " + d.Name + " (" + d.Ip + ")";
+            if (ConnectDeviceBtn != null) ConnectDeviceBtn.IsEnabled = d != null;
+        }
+
+        private void DeviceList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            ConnectDevice_Click(sender, new RoutedEventArgs());
+        }
+
+        /// <summary>Windows 端主动选中设备发起投屏：无线直连接收端 TCP 端口；有线经 usbmux 控制通道发起。</summary>
+        private void ConnectDevice_Click(object sender, RoutedEventArgs e)
+        {
+            PeerDevice d = DeviceList.SelectedItem as PeerDevice;
+            if (d == null || _server == null) { OnLog("请先在列表中选中一台 iPhone/iPad 设备"); return; }
+            if (_server.ConnectToPeer(d))
+                OnLog("已向 " + d.Name + " 发起投屏请求（" + (d.IsUsb ? "USB 直连" : d.Ip + ":" + (d.Port > 0 ? d.Port : _settings.TcpPort)) + "）");
+            else
+                OnLog("发起投屏失败，请确认设备在线且接收端已打开；若跨网段请使用手动 IP");
         }
 
         private void AddManual_Click(object sender, RoutedEventArgs e)
@@ -438,15 +460,14 @@ namespace iDisplaySender
             }
             if (wired)
             {
-                HintText.Text = "有线连接：USB 数据线连接并信任此电脑\niPad「有线连接」列表自动显示本电脑并点击连接" +
-                                (_settings.AutoReconnect ? "（已开启自动重连，插线即投屏）" : "（自动重连已关闭，需点击设备）");
+                HintText.Text = "有线连接：USB 数据线连接并信任此电脑\n双方先在列表读取到设备，再由您点击设备发起投屏\n（不自动开始投屏；iPad 也可点击本电脑发起）";
             }
             else
             {
                 List<string> ips = LocalIpAddresses();
                 string first = ips.Count > 0 ? ips[0] : "本机 IP";
-                HintText.Text = "无线连接：同一 WiFi 自动发现电脑；非同一网络请在 iPad 点「输入 IP」\n填写本机 IP " +
-                                first + ":" + _settings.TcpPort + "（多网卡时任选可达地址）";
+                HintText.Text = "无线连接：先读取设备列表，点击设备发起投屏；iPad 端也可点击本电脑发起\n" +
+                                "非同一 WiFi 请在 iPad 点「输入 IP」填写 " + first + ":" + _settings.TcpPort;
             }
         }
 
@@ -520,9 +541,10 @@ namespace iDisplaySender
             _settings.CaptureSource = (CaptureMode)CaptureSourceCombo.SelectedIndex;
             _settings.Save();
             bool extend = _settings.CaptureSource == CaptureMode.Extend;
+            if (extend) EnsureExtendDisplayAsync();
+            else RemoveExtendDisplayAsync();
             RefreshCaptureTargets();
             UpdateCaptureInfo();
-            if (extend) EnsureExtendDisplayAsync();
         }
 
         private void RefreshTargets_Click(object sender, RoutedEventArgs e)
@@ -549,6 +571,21 @@ namespace iDisplaySender
                               "，可将窗口拖到接收端显示，触摸直接操作扩展桌面");
                     else
                         OnLog("虚拟扩展屏未就绪：" + VirtualDisplayManager.LastStatus + "（UAC 授权后重新选择「扩展」即可）");
+                }));
+            });
+        }
+
+        /// <summary>离开扩展模式时拔出虚拟扩展屏并刷新采集源，防止仅电脑屏幕出现双屏画面。</summary>
+        private void RemoveExtendDisplayAsync()
+        {
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                VirtualDisplayManager.RemoveExtendDisplay(OnLog);
+                Dispatcher.BeginInvoke(new Action(delegate()
+                {
+                    RefreshCaptureTargets();
+                    UpdateCaptureInfo();
+                    OnLog("已移除虚拟扩展屏，仅电脑屏幕只显示主屏");
                 }));
             });
         }
@@ -816,6 +853,7 @@ namespace iDisplaySender
             if (_server != null) _server.Dispose();
             UsbDeviceMonitor.Instance.OnUsbChanged -= OnUsbChanged;
             UsbDeviceMonitor.Instance.Dispose();
+            VirtualDisplayManager.RemoveExtendDisplay();
             DisplayBlanker.ShutdownHooks();
             AppLog.OnMessage = null;
             _settings.Save();

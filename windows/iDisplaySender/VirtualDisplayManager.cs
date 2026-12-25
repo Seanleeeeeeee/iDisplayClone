@@ -89,6 +89,20 @@ namespace iDisplaySender
             try { ParsecVddClient.StartKeepAlive(); } catch { }
         }
 
+        /// <summary>离开「扩展」模式时拔出虚拟扩展屏，避免「仅电脑屏幕」把主屏+虚拟屏一起投出去。</summary>
+        public static void RemoveExtendDisplay(Action<string> log = null)
+        {
+            try { ParsecVddClient.Deactivate(log); } catch (Exception ex) { if (log != null) log("拔出虚拟扩展屏异常: " + ex.Message); }
+            for (int i = 0; i < 15; i++)
+            {
+                bool virtualLeft = false;
+                foreach (Screen s in Screen.AllScreens)
+                    if (IsVirtualMonitor(s.DeviceName)) { virtualLeft = true; break; }
+                if (!virtualLeft) break;
+                Thread.Sleep(200);
+            }
+        }
+
         /// <summary>
         /// 确保扩展桌面就绪（可在后台线程调用）。返回当前可用的扩展显示器，失败时返回 null。
         /// </summary>
